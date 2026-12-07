@@ -67,16 +67,30 @@ Requer Python 3.10+.
 
 ### Linux
 
-```bash
-python3 -m venv .venv
-.venv/bin/python -m pip install .
-.venv/bin/m68he-gui
+Após baixar o repositório, abra um terminal na pasta e execute:
 
-# Ou em modo dev com auto-reload direto de src/m68he:
-.venv/bin/python scripts/dev.py
+```bash
+./iniciar.sh
 ```
 
-Em distribuições Debian/Ubuntu sem `python3-venv` (`ensurepip`), o script `scripts/build_linux.sh` faz fallback automático para `python3 -m venv --without-pip` + `python3 -m pip --python`.
+Uma janela de carregamento acompanha a preparação. A tela inicial abre somente
+após todas as dependências serem instaladas e verificadas. A janela usa o Zenity,
+já disponível em muitas instalações Linux; quando ele não estiver disponível,
+o progresso aparece no terminal. Falhas encerram a preparação e ficam registradas
+em `~/.cache/m68he-control/startup.log` (ou em `$XDG_CACHE_HOME`).
+
+Na primeira execução, o inicializador cria um ambiente Python local, instala as
+bibliotecas do aplicativo (incluindo suporte a fundos web) e, em Debian/Ubuntu,
+baixa `libxcb-cursor0` para a pasta local se ela estiver ausente. Essa etapa
+precisa de internet; não instala pacotes no sistema nem requer `sudo`. É
+necessário Python 3.10+. O pip é preparado automaticamente quando estiver ausente.
+Outras bibliotecas gráficas podem ser necessárias conforme a distribuição.
+
+Para desenvolvimento, após executar o inicializador ao menos uma vez:
+
+```bash
+./iniciar.sh --dev
+```
 
 Para permitir acesso ao `/dev/hidraw*` sem `sudo`, instale a regra [`packaging/70-m68he.rules`](packaging/70-m68he.rules) (já incluída no pacote `.deb`):
 

@@ -55,8 +55,8 @@ Section: utils
 Priority: optional
 Architecture: ${arch}
 Maintainer: M68 HE Control <local@localhost>
-Depends: libc6, libx11-6, libxkbcommon-x11-0, libgl1, libegl1, libdbus-1-3, libfontconfig1
-Recommends: libxcb-cursor0, udev
+Depends: libc6, libx11-6, libxkbcommon-x11-0, libgl1, libegl1, libdbus-1-3, libfontconfig1, libxcb-cursor0
+Recommends: udev
 Description: Desktop control and diagnostics for FURYCUBE M68 HE
  Local Qt/HID application for main RGB lighting, per-key actuation, and
  Rapid Trigger on the BY Tech / FURYCUBE M68 HE (USB 372E:10A3).
