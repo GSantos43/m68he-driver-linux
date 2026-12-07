@@ -1,0 +1,91 @@
+<!doctype html>
+<html lang="pt-BR"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>
+html,body,#host{width:100%;height:100%;margin:0;overflow:hidden}
+#host{position:relative;background:radial-gradient(120% 60% at 50% 30%,rgb(201 214 234 / .07),transparent 60%),#06070a}
+canvas{position:absolute;inset:0;width:100%;height:100%;display:block}
+</style></head><body><div id="host"><canvas aria-hidden="true"></canvas></div>
+<script>
+(() => {
+  const host = document.getElementById('host'), canvas = host.querySelector('canvas');
+  const ctx = canvas.getContext('2d'); if (!ctx) return;
+  const CAM = .62, NEAR = .35, FAR = 3.4;
+  const reduced = matchMedia('(prefers-reduced-motion: reduce)').matches;
+  let W=0,H=0,cols=0,rows=0,f=0,hz=0,raf=0,visible=true,last=0;
+  let dpr=1, active=true, grid=[];
+  const t0=performance.now(), ptr={x:0,z:1.4,s:0,tx:0,tz:1.4,ts:0}, rings=[];
+  let hoverMix=0, hoverTarget=0, dive=0;
+  window.setWaveMeshDive = progress => {
+    dive=Math.max(0,Math.min(1,Number(progress)||0));
+    if(reduced)frame(3);
+  };
+  window.setWaveMeshHover = active => {
+    hoverTarget=active?1:0;
+    if(reduced){hoverMix=hoverTarget;frame(3)}
+  };
+  window.setWaveMeshActive = enabled => {
+    active=Boolean(enabled);
+    if(!active && raf){cancelAnimationFrame(raf);raf=0}
+    if(active){last=0;wake()}
+  };
+  const now=()=> (performance.now()-t0)/1000;
+  function resize() {
+    const w=host.clientWidth,h=host.clientHeight, ratio=Math.min(devicePixelRatio||1,2);
+    if(w===W && h===H && ratio===dpr) return;
+    W=w;H=h;dpr=ratio;canvas.width=Math.round(W*dpr);canvas.height=Math.round(H*dpr);
+    ctx.setTransform(dpr,0,0,dpr,0,0);f=Math.max(W,H*1.2)*.55;hz=H*.3;
+    cols=Math.round(Math.min(150,Math.max(56,W/9)));rows=Math.round(Math.min(90,Math.max(48,H/9.5)));
+    // Geometry does not change between frames: keep only points within the viewport.
+    const hw=(W/2/f)*FAR*1.05;grid=[];
+    for(let j=0;j<rows;j++){
+      const z=FAR*Math.pow(NEAR/FAR,j/(rows-1)),fog=Math.pow(1-(z-NEAR)/(FAR-NEAR),1.25);
+      const size=Math.max(.8,Math.min(3.2,2.3/z)),points=[];
+      for(let i=0;i<cols;i++){
+        const x=-hw+(i/(cols-1))*hw*2,sx=W/2+(x/z)*f;
+        if(sx>=-4 && sx<=W+4)points.push({x,sx,a:x*2.2,b:z*2.9+x*.8,c:(x+z)*6.1});
+      }
+      grid.push({z,size,alpha:(.12+fog*.85).toFixed(3),points});
+    }
+  }
+  function height(point,z,t) {
+    const x=point.x;
+    let y=.085*Math.sin(point.a+t*.7)+.07*Math.sin(point.b-t*.9)+.03*Math.sin(point.c+t*1.6);
+    if(ptr.s>.01){const d2=(x-ptr.x)**2+(z-ptr.z)**2;y+=.24*ptr.s*Math.exp(-d2/.07)}
+    for(const r of rings){const age=t-r.t,d=Math.hypot(x-r.x,z-r.z),front=age*1.15;y+=.2*Math.exp(-((d-front)**2)/.014)*Math.exp(-age*.75)}
+    return y;
+  }
+  function frame(t) {
+    ctx.clearRect(0,0,W,H);ptr.x+=(ptr.tx-ptr.x)*.1;ptr.z+=(ptr.tz-ptr.z)*.1;ptr.s+=(ptr.ts-ptr.s)*.06;
+    if(!reduced)hoverMix+=(hoverTarget-hoverMix)*.12;
+    const red=Math.round(201+(200-201)*hoverMix),green=Math.round(214+(237-214)*hoverMix),blue=Math.round(234+(61-234)*hoverMix);
+    while(rings.length && t-rings[0].t>5)rings.shift();
+    const zoom=1+3.0*dive*dive;
+    ctx.save();ctx.translate(W/2,hz);ctx.scale(zoom,zoom);ctx.translate(-W/2,-hz);
+    for(const row of grid){
+      const {z,size,points}=row;
+      ctx.fillStyle=`rgba(${red},${green},${blue},${row.alpha})`;
+      for(const point of points){
+        const sy=hz+((CAM-height(point,z,t))/z)*f;
+        if(sy < -4 || sy > H+4)continue;
+        ctx.fillRect(point.sx-size/2,sy-size/2,size,size);
+      }
+    }
+    ctx.restore();
+    if(dive>.55){ctx.fillStyle=`rgba(6,7,10,${Math.min(1,(dive-.55)/.45)})`;ctx.fillRect(0,0,W,H)}
+  }
+  function loop(ms){if(!active||!visible||document.hidden){raf=0;return}raf=requestAnimationFrame(loop);if(ms-last<30)return;last=ms;resize();frame(now())}
+  function wake(){if(active&&!reduced&&!raf&&visible&&!document.hidden)raf=requestAnimationFrame(loop)}
+  function ground(e){const r=host.getBoundingClientRect(),sx=e.clientX-r.left,sy=e.clientY-r.top;
+    if(sx<0||sy<0||sx>r.width||sy>r.height||sy<=hz+4)return null;
+    const z=Math.min(FAR,Math.max(NEAR,(CAM*f)/(sy-hz)));return{x:((sx-W/2)*z)/f,z};}
+  function onMove(e){const g=ground(e);if(g){ptr.tx=g.x;ptr.tz=g.z;if(ptr.s<.05){ptr.x=g.x;ptr.z=g.z}}ptr.ts=g?1:0}
+  function onDown(e){const g=ground(e);if(g){if(rings.length>=8)rings.shift();rings.push({x:g.x,z:g.z,t:now()})}}
+  function onLeave(){ptr.ts=0}
+  resize();frame(reduced?3:0);
+  const io=new IntersectionObserver(([e])=>{visible=e.isIntersecting;wake()});io.observe(host);
+  const ro=new ResizeObserver(()=>{resize();if(reduced)frame(3)});ro.observe(host);
+  document.addEventListener('visibilitychange',wake);
+  if(!reduced){wake();window.addEventListener('pointermove',onMove,{passive:true});window.addEventListener('pointerdown',onDown,{passive:true});window.addEventListener('pointerleave',onLeave,{passive:true})}
+  window.addEventListener('pagehide',()=>{cancelAnimationFrame(raf);io.disconnect();ro.disconnect()},{once:true});
+})();
+</script></body></html>

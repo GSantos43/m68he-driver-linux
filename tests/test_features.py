@@ -418,7 +418,8 @@ class GuiAsyncStateMachineTests(unittest.TestCase):
             # 5) Boot screen starts active, enters workbench on page open, and visual full keyboard picks keys
             self.assertTrue(win._is_boot_active())
             QTest.mouseClick(win.welcome_card, Qt.MouseButton.LeftButton)
-            app.processEvents()
+            self.assertEqual(win._boot_dive_animation.state(), win._boot_dive_animation.State.Running)
+            QTest.qWait(win._boot_dive_animation.duration() + 250)
             self.assertFalse(win._is_boot_active())
             win._show_boot_screen(animate=False)
             win._keymap_baselines[(0, 0)] = {1: 0x00000029}

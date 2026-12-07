@@ -17,13 +17,13 @@ from PySide6.QtCore import (
     QSize, Qt, QThread, QTimer, QVariantAnimation, Signal, Slot,
 )
 from PySide6.QtGui import (
-    QAction, QActionGroup, QColor, QFont, QIcon, QImage, QKeyEvent, QKeySequence,
+    QAction, QActionGroup, QColor, QCursor, QFont, QFontDatabase, QIcon, QImage, QKeyEvent, QKeySequence,
     QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QShortcut,
-    QRegion,
+    QPolygonF, QRegion, QTransform,
 )
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QApplication, QColorDialog,
-    QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QGridLayout, QHBoxLayout,
+    QComboBox, QDoubleSpinBox, QFileDialog, QFrame, QGraphicsOpacityEffect, QGridLayout, QHBoxLayout,
     QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu,
     QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
     QSizePolicy, QSlider, QSpinBox, QStackedWidget, QTableWidget, QTabWidget,
@@ -150,9 +150,10 @@ class KeyState:
 
 
 class AnimatedDeviceCard(QWidget):
-    """Animated, clickable presentation card for the M68 HE boot screen."""
+    """Clickable presentation card for the M68 HE boot screen."""
 
     activated = Signal()
+    hover_changed = Signal(bool)
 
     def __init__(self, parent: QWidget | None = None) -> None:
         super().__init__(parent)
@@ -160,11 +161,23 @@ class AnimatedDeviceCard(QWidget):
         self.setMinimumSize(280, 280)
         self.setMaximumSize(460, 460)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.setMouseTracking(True)
         self.setToolTip("Abrir o M68 HE Control")
         self.setAccessibleName("Abrir o M68 HE Control")
+        self._tilt_x = self._tilt_y = 0.0
+        self._target_tilt_x = self._target_tilt_y = 0.0
+        self._shine = self._target_shine = 0.0
+        self._shine_x = -0.5
+        self._shine_hovered = False
+        self._shine_animation = QVariantAnimation(self)
+        self._shine_animation.setDuration(650)
+        self._shine_animation.setEasingCurve(QEasingCurve.Type.InOutSine)
+        self._shine_animation.valueChanged.connect(self._set_shine_position)
+        self._shine_animation.finished.connect(self._finish_shine_sweep)
+        self._tilt_timer = QTimer(self)
+        self._tilt_timer.setInterval(16)
+        self._tilt_timer.timeout.connect(self._advance_tilt)
 
-        self._offset = 0.0
-        self._glow = 0.0
         self._art = QPixmap()
         try:
             image_data = resources.files("m68he").joinpath("assets/m68he.png").read_bytes()
@@ -175,25 +188,8 @@ class AnimatedDeviceCard(QWidget):
         except (FileNotFoundError, OSError):
             pass
 
-        self._animation = QVariantAnimation(self)
-        self._animation.setDuration(3200)
-        self._animation.setLoopCount(-1)
-        self._animation.setEasingCurve(QEasingCurve.Type.InOutSine)
-        self._animation.setKeyValueAt(0.0, 0.0)
-        self._animation.setKeyValueAt(0.5, 1.0)
-        self._animation.setKeyValueAt(1.0, 0.0)
-        self._animation.valueChanged.connect(self._set_motion)
-        self._animation.start()
-
     def sizeHint(self) -> QSize:  # type: ignore[override]
         return QSize(420, 420)
-
-    @Slot(object)
-    def _set_motion(self, value: object) -> None:
-        progress = float(value)
-        self._offset = -7.0 * progress
-        self._glow = progress
-        self.update()
 
     def mouseReleaseEvent(self, event) -> None:  # type: ignore[override]
         if event.button() == Qt.MouseButton.LeftButton and self.rect().contains(event.position().toPoint()):
@@ -202,21 +198,92 @@ class AnimatedDeviceCard(QWidget):
             return
         super().mouseReleaseEvent(event)
 
+    def mouseMoveEvent(self, event) -> None:
+        position = event.position()
+        x = max(-1.0, min(1.0, 2.0 * position.x() / max(1, self.width()) - 1.0))
+        y = max(-1.0, min(1.0, 2.0 * position.y() / max(1, self.height()) - 1.0))
+        self._target_tilt_x = -y * 0.27
+        self._target_tilt_y = x * 0.27
+        if not self._tilt_timer.isActive():
+            self._tilt_timer.start()
+        super().mouseMoveEvent(event)
+
+    def _advance_tilt(self) -> None:
+        self._tilt_x += (self._target_tilt_x - self._tilt_x) * 0.18
+        self._tilt_y += (self._target_tilt_y - self._tilt_y) * 0.18
+        self._shine += (self._target_shine - self._shine) * 0.14
+        if (abs(self._tilt_x - self._target_tilt_x) < 0.0002
+                and abs(self._tilt_y - self._target_tilt_y) < 0.0002
+                and abs(self._shine - self._target_shine) < 0.001):
+            self._tilt_x = self._target_tilt_x
+            self._tilt_y = self._target_tilt_y
+            self._shine = self._target_shine
+            self._tilt_timer.stop()
+        self.update()
+
+    def _set_shine_position(self, value: object) -> None:
+        self._shine_x = float(value)
+        self.update()
+
+    def _sweep_shine_to(self, position: float) -> None:
+        self._shine_animation.stop()
+        self._shine_animation.setStartValue(self._shine_x)
+        self._shine_animation.setEndValue(position)
+        self._shine_animation.start()
+
+    def _finish_shine_sweep(self) -> None:
+        if not self._shine_hovered:
+            self._target_shine = 0.0
+            self._tilt_timer.start()
+
+    def enterEvent(self, event) -> None:
+        super().enterEvent(event)
+        self._shine_hovered = True
+        self._target_shine = 1.0
+        self._tilt_timer.start()
+        self._sweep_shine_to(1.5)
+        self.hover_changed.emit(True)
+
+    def leaveEvent(self, event) -> None:
+        super().leaveEvent(event)
+        self._shine_hovered = False
+        self._target_tilt_x = self._target_tilt_y = 0.0
+        self._tilt_timer.start()
+        self._sweep_shine_to(-0.5)
+        self.hover_changed.emit(False)
+
     def paintEvent(self, _event) -> None:  # type: ignore[override]
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
         painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
 
         bounds = QRectF(self.rect()).adjusted(10, 16, -10, -10)
-        card = bounds.translated(0, self._offset)
+        card = bounds
         radius = 24.0
 
+        if self._tilt_x or self._tilt_y:
+            center = card.center()
+            distance = max(card.width(), card.height()) * 4.0
+            cx, sx = math.cos(self._tilt_x), math.sin(self._tilt_x)
+            cy, sy = math.cos(self._tilt_y), math.sin(self._tilt_y)
+            corners = [card.topLeft(), card.topRight(), card.bottomRight(), card.bottomLeft()]
+            projected = []
+            for point in corners:
+                x, y = point.x() - center.x(), point.y() - center.y()
+                rotated_x, depth = x * cy, -x * sy
+                rotated_y = y * cx - depth * sx
+                depth = y * sx + depth * cx
+                perspective = distance / (distance - depth)
+                projected.append(QPointF(center.x() + rotated_x * perspective,
+                                         center.y() + rotated_y * perspective))
+            transform = QTransform()
+            if QTransform.quadToQuad(QPolygonF(corners), QPolygonF(projected), transform):
+                painter.setTransform(transform)
+
         painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(195, 255, 65, 10 + int(16 * self._glow)))
-        painter.drawRoundedRect(card.adjusted(-6, -6, 6, 6), radius + 5, radius + 5)
         painter.setBrush(QColor("#030303"))
         painter.drawRoundedRect(card, radius, radius)
-        painter.setPen(QPen(QColor(255, 255, 255, 24 + int(28 * self._glow)), 1.0))
+        painter.setPen(QPen(QColor(255, 255, 255, 24), 1.0))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(card.adjusted(0.5, 0.5, -0.5, -0.5), radius, radius)
 
@@ -235,6 +302,22 @@ class AnimatedDeviceCard(QWidget):
                 size.height(),
             )
             painter.drawPixmap(target, self._art, QRectF(self._art.rect()))
+
+        if self._shine > 0.001:
+            painter.save()
+            clip = QPainterPath()
+            clip.addRoundedRect(card, radius, radius)
+            painter.setClipPath(clip)
+            start = card.left() + card.width() * (self._shine_x - 0.45)
+            end = card.left() + card.width() * (self._shine_x + 0.35)
+            light = QLinearGradient(start, card.bottom(), end, card.top())
+            light.setColorAt(0.0, QColor(255, 255, 255, 0))
+            light.setColorAt(0.38, QColor(255, 255, 255, round(8 * self._shine)))
+            light.setColorAt(0.52, QColor(255, 255, 255, round(34 * self._shine)))
+            light.setColorAt(0.68, QColor(255, 255, 255, round(8 * self._shine)))
+            light.setColorAt(1.0, QColor(255, 255, 255, 0))
+            painter.fillRect(card, light)
+            painter.restore()
 
         painter.end()
 
@@ -574,6 +657,119 @@ class ToggleSwitch(QAbstractButton):
         p.end()
 
 
+class _BootDiveOverlay(QWidget):
+    """Fade and recede the welcome content while the background stays live."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._image = QPixmap()
+        self._source = QRectF()
+        self._progress = 0.0
+        self.hide()
+
+    def begin(self, content: QWidget) -> None:
+        self._image = content.grab()
+        pos = content.mapTo(self.parentWidget(), QPoint(0, 0))
+        self._source = QRectF(pos.x(), pos.y(), content.width(), content.height())
+        self._progress = 0.0
+        self.setGeometry(self.parentWidget().rect())
+        content.hide()
+        self.show()
+        self.raise_()
+        self.update()
+
+    def set_progress(self, progress: float) -> None:
+        self._progress = max(0.0, min(1.0, progress))
+        self.update()
+
+    def paintEvent(self, _event) -> None:
+        if self._image.isNull():
+            return
+        p = QPainter(self)
+        p.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform)
+        p.setOpacity(max(0.0, 1.0 - self._progress * 2.5))
+        scale = 1.0 - 0.22 * self._progress
+        center = self._source.center() + QPointF(0, -35 * self._progress)
+        target = QRectF(0, 0, self._source.width() * scale, self._source.height() * scale)
+        target.moveCenter(center)
+        p.drawPixmap(target, self._image, QRectF(self._image.rect()))
+        p.end()
+
+
+class _WorkbenchAssemblyOverlay(QWidget):
+    """Reveal the workbench in quick, independently moving sections."""
+
+    def __init__(self, parent: QWidget) -> None:
+        super().__init__(parent)
+        self._image = QPixmap()
+        self._parts: list[tuple[QRectF, float]] = []
+        self._progress = 0.0
+        self._background = QColor("#06070a")
+        self.hide()
+
+    def begin(self, shell: QWidget, sidebar: QWidget, stage: QWidget,
+              content: QWidget, color: str) -> None:
+        self._image = shell.grab()
+        self._background = QColor(color)
+        self._progress = 0.0
+        width, height = shell.width(), shell.height()
+        side = sidebar.width() if sidebar.isVisible() else 0
+        top = sidebar.mapTo(shell, QPoint(0, 0)).y() if side else 0
+        stage_y = stage.mapTo(shell, QPoint(0, 0)).y()
+        content_y = content.mapTo(shell, QPoint(0, 0)).y()
+        top = max(0, min(height, top))
+        stage_y = max(top, min(height, stage_y))
+        content_y = max(stage_y, min(height, content_y))
+        self._parts = []
+        def add(x: int, y: int, w: int, h: int, delay: float) -> None:
+            if w > 0 and h > 0:
+                self._parts.append((QRectF(x, y, w, h), delay))
+        add(0, 0, width, top, 0.0)
+        add(0, top, side, height-top, 0.05)
+        add(side, top, width-side, stage_y-top, 0.10)
+        add(side, stage_y, width-side, content_y-stage_y, 0.18)
+        remaining = height-content_y
+        header_height = min(100, remaining//3)
+        add(side, content_y, width-side, header_height, 0.28)
+        available_width = width-side
+        for index in range(3):
+            start = available_width*index//3
+            end = available_width*(index+1)//3
+            add(side+start, content_y+header_height, end-start,
+                remaining-header_height, 0.34+index*0.07)
+        self.setGeometry(shell.geometry())
+        self.show()
+        self.raise_()
+        self.update()
+
+    def set_progress(self, value: object) -> None:
+        self._progress = float(value)
+        self.update()
+
+    def clear(self) -> None:
+        self.hide()
+        self._image = QPixmap()
+        self._parts.clear()
+
+    def paintEvent(self, _event) -> None:
+        p = QPainter(self)
+        p.fillRect(self.rect(), self._background)
+        ratio = self._image.devicePixelRatio()
+        for rect, delay in self._parts:
+            t = max(0.0, min(1.0, (self._progress-delay)/0.48))
+            eased = 1.0-(1.0-t)**3
+            if eased <= 0:
+                continue
+            p.save()
+            p.setOpacity(eased)
+            target = rect.translated(0, 12*(1-eased))
+            source = QRectF(rect.x()*ratio, rect.y()*ratio, rect.width()*ratio, rect.height()*ratio)
+            p.drawPixmap(target, self._image, source)
+            p.restore()
+        p.end()
+
+
 class _PageTransitionOverlay(QWidget):
     """Lightweight crossfade + translate overlay for AnimatedStackedWidget."""
 
@@ -810,6 +1006,10 @@ class CustomTitleBar(QFrame):
             elif event.type() == QEvent.Type.Leave:
                 self.close_btn.setIcon(make_vector_icon("win-close", self._theme.text_primary, 13))
         return super().eventFilter(watched, event)
+
+    def set_navigation_visible(self, visible: bool) -> None:
+        for widget in (self.back_btn, self.forward_btn, self.sidebar_btn, *self.menu_buttons):
+            widget.setVisible(visible)
 
     def set_theme(self, theme: ThemeSpec) -> None:
         self._theme = theme
@@ -3277,6 +3477,32 @@ class HidWorker(QObject):
         self.connection_lost.emit(str(exc))
 
 
+class WelcomePointerForwarder(QObject):
+    """Forward background clicks while leaving the Qt controls in charge."""
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        window = self.parent()
+        if (event.type() != QEvent.Type.MouseButtonPress or not isinstance(watched, QWidget)
+                or watched.window() is not window or event.button() != Qt.MouseButton.LeftButton
+                or not window._is_boot_active() or window._welcome_web is None
+                or window.welcome_background.currentWidget() is not window._welcome_web):
+            return False
+        global_pos = event.globalPosition().toPoint()
+        origin = window._boot_screen.childAt(window._boot_screen.mapFromGlobal(global_pos))
+        if origin is not watched:
+            return False
+        widget = watched
+        while widget is not None and widget is not window:
+            if isinstance(widget, (QAbstractButton, QLineEdit, QPlainTextEdit, AnimatedDeviceCard)):
+                return False
+            widget = widget.parentWidget()
+        pos = window._welcome_web.mapFromGlobal(global_pos)
+        if window._welcome_web.rect().contains(pos):
+            from .web_background import forward_mouse_press
+            forward_mouse_press(window._welcome_web, pos.x(), pos.y())
+        return False
+
+
 class MainWindow(QMainWindow):
     _req_connect = Signal(int, object)
     _req_disconnect = Signal()
@@ -3440,6 +3666,9 @@ class MainWindow(QMainWindow):
         self._theme_cards: dict[str, tuple[QFrame, QLabel, QPushButton]] = {}
         self._setup_hid_worker()
         self._build()
+        self._welcome_pointer_filter = WelcomePointerForwarder(self)
+        for widget in [self._boot_screen, *self._boot_screen.findChildren(QWidget)]:
+            widget.installEventFilter(self._welcome_pointer_filter)
         self.apply_theme(self._theme.theme_id, persist=False)
         self.refresh_devices()
         self._sync_profile_ui()
@@ -3450,6 +3679,7 @@ class MainWindow(QMainWindow):
         self.scan_timer.setInterval(2500)
         self.scan_timer.timeout.connect(self._scan_if_disconnected)
         self.scan_timer.start()
+        self._welcome_restore_scheduled = False
 
     def _setup_hid_worker(self) -> None:
         self._hid_thread = QThread(self)
@@ -3528,6 +3758,13 @@ class MainWindow(QMainWindow):
         self._root_mode_stack.addWidget(self._boot_screen)
 
         self._workbench_shell = QWidget()
+        self._workbench_assembly = _WorkbenchAssemblyOverlay(self._root_mode_stack)
+        self._workbench_assembly_animation = QVariantAnimation(self)
+        self._workbench_assembly_animation.setDuration(750)
+        self._workbench_assembly_animation.setStartValue(0.0)
+        self._workbench_assembly_animation.setEndValue(1.0)
+        self._workbench_assembly_animation.valueChanged.connect(self._workbench_assembly.set_progress)
+        self._workbench_assembly_animation.finished.connect(self._workbench_assembly.clear)
         wb_lay = QVBoxLayout(self._workbench_shell)
         wb_lay.setContentsMargins(0, 0, 0, 0)
         wb_lay.setSpacing(0)
@@ -3931,6 +4168,11 @@ class MainWindow(QMainWindow):
         act_boot = self.titlebar.view_menu.addAction("Tela de boas-vindas (Boot)")
         act_boot.triggered.connect(lambda: self._show_boot_screen(animate=True))
 
+        act_web = self.titlebar.view_menu.addAction("Configurar fundo web / HTML")
+        act_web.triggered.connect(self._open_web_background)
+        act_default_background = self.titlebar.view_menu.addAction("Restaurar fundo padrão")
+        act_default_background.triggered.connect(self._restore_default_background)
+
         self.titlebar.view_menu.addSeparator()
         theme_menu = self.titlebar.view_menu.addMenu("Tema")
         theme_group = QActionGroup(self)
@@ -4264,13 +4506,25 @@ class MainWindow(QMainWindow):
 
     def _show_boot_screen(self, *, animate: bool = True) -> None:
         if hasattr(self, "_root_mode_stack"):
+            self._reset_boot_dive()
             self._root_mode_stack.transition_to(self._boot_screen, direction=-1, animate=animate)
+            self.titlebar.set_navigation_visible(False)
             self.statusBar().setVisible(False)
+            if self._welcome_web is not None:
+                self._welcome_web.page().runJavaScript('window.setWaveMeshActive?.(true);')
+                if self.welcome_background.currentWidget() is self._welcome_web:
+                    self._web_pointer_timer.start()
 
     def _enter_workbench(self, route: str | None = None, *, connect_if_available: bool = False, animate: bool = True) -> None:
+        if hasattr(self, '_boot_dive_animation') and self._boot_dive_animation.state() == QVariantAnimation.State.Running:
+            self._boot_dive_animation.stop()
         if hasattr(self, "_root_mode_stack"):
             self._root_mode_stack.transition_to(self._workbench_shell, direction=1, animate=animate)
+            self.titlebar.set_navigation_visible(True)
             self.statusBar().setVisible(not self._theme.uses_sidebar_shell)
+            self._web_pointer_timer.stop()
+            if self._welcome_web is not None:
+                self._welcome_web.page().runJavaScript('window.setWaveMeshActive?.(false);')
         if route and route in self.pages:
             self.show_page(route, animate=False, enter_workbench=False)
         if connect_if_available and not self._connected and not self._connecting:
@@ -4278,15 +4532,58 @@ class MainWindow(QMainWindow):
             if self.devices:
                 self.toggle_connection()
 
+    def _start_boot_dive(self) -> None:
+        if not self._is_boot_active() or self._boot_dive_animation.state() == QVariantAnimation.State.Running:
+            return
+        self._boot_dive_overlay.begin(self._welcome_grid)
+        self._boot_dive_animation.start()
+
+    def _on_boot_dive_progress(self, value: object) -> None:
+        progress = float(value)
+        self._boot_dive_overlay.set_progress(progress)
+        if self._welcome_web is not None and self.welcome_background.currentWidget() is self._welcome_web:
+            self._welcome_web.page().runJavaScript(f'window.setWaveMeshDive?.({progress:.4f});')
+
+    def _finish_boot_dive(self) -> None:
+        if not self._is_boot_active():
+            return
+        self._enter_workbench(connect_if_available=True, animate=False)
+        self._workbench_assembly.begin(
+            self._workbench_shell, self.sidebar, self.stage, self.stack, self._theme.canvas_bg
+        )
+        self._workbench_assembly_animation.start()
+
+    def _reset_boot_dive(self) -> None:
+        self._boot_dive_animation.stop()
+        self._workbench_assembly_animation.stop()
+        self._workbench_assembly.clear()
+        self._boot_dive_overlay.hide()
+        self._welcome_grid.show()
+        if self._welcome_web is not None:
+            self._welcome_web.page().runJavaScript('window.setWaveMeshDive?.(0);')
+
     def _build_boot_screen(self) -> QWidget:
+        for weight in ("Regular", "SemiBold", "Bold"):
+            font_data = resources.files("m68he").joinpath(f"assets/Poppins-{weight}.ttf").read_bytes()
+            QFontDatabase.addApplicationFontFromData(font_data)
         container = QWidget()
         grid = QGridLayout(container)
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(0)
 
+        self.welcome_background = QStackedWidget(container)
+        grid.addWidget(self.welcome_background, 0, 0)
         self.welcome_fluid = FluidBackgroundWidget(fps=24, parent=container)
         self.welcome_fluid.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
-        grid.addWidget(self.welcome_fluid, 0, 0)
+        self.welcome_background.addWidget(self.welcome_fluid)
+        self._welcome_web = None
+        self._web_dialog = None
+        self._web_last_frame = None
+        self._web_last_capture = 0.0
+        self._web_pointer_position = None
+        self._web_pointer_timer = QTimer(self)
+        self._web_pointer_timer.setInterval(33)
+        self._web_pointer_timer.timeout.connect(self._forward_welcome_mouse)
 
         # Reuse the welcome gradient as Mural's monochrome fluid source.
         self._mural_source.set_fluid_provider(self.welcome_fluid.export_pil_image)
@@ -4298,6 +4595,15 @@ class MainWindow(QMainWindow):
         ov_lay.addStretch(1)
 
         welcome_grid = QWidget(overlay)
+        self._welcome_grid = welcome_grid
+        self._boot_dive_overlay = _BootDiveOverlay(overlay)
+        self._boot_dive_animation = QVariantAnimation(self)
+        self._boot_dive_animation.setDuration(1250)
+        self._boot_dive_animation.setStartValue(0.0)
+        self._boot_dive_animation.setEndValue(1.0)
+        self._boot_dive_animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        self._boot_dive_animation.valueChanged.connect(self._on_boot_dive_progress)
+        self._boot_dive_animation.finished.connect(self._finish_boot_dive)
         welcome_grid.setObjectName("welcome-grid")
         welcome_grid.setMaximumWidth(620)
         content = QGridLayout(welcome_grid)
@@ -4308,38 +4614,30 @@ class MainWindow(QMainWindow):
         eyebrow = QLabel("M68 HE CONTROL")
         eyebrow.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         eyebrow.setStyleSheet(
-            "color: #A3A3A3; font-family: Inter, 'Segoe UI', sans-serif; "
+            "color: #A3A3A3; font-family: Poppins; "
             "font-size: 11px; font-weight: 700; letter-spacing: 2px;"
         )
         content.addWidget(eyebrow, 0, 0, 1, 2)
 
-        welcome_title = QLabel("Bem-vindo!")
+        welcome_title = QLabel("Configure your device")
         welcome_title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         welcome_title.setStyleSheet(
-            "color: #F5F5F5; font-family: Inter, 'Segoe UI', sans-serif; "
+            "color: #F5F5F5; font-family: Poppins; "
             "font-size: 34px; font-weight: 700; letter-spacing: -0.5px;"
         )
         content.addWidget(welcome_title, 1, 0, 1, 2)
 
-        welcome_subtitle = QLabel("Driver de PC para configurar seu teclado magnético.")
-        welcome_subtitle.setAlignment(Qt.AlignmentFlag.AlignHCenter)
-        welcome_subtitle.setStyleSheet(
-            "color: #B8B8B8; font-family: Inter, 'Segoe UI', sans-serif; font-size: 14px;"
-        )
-        content.addWidget(welcome_subtitle, 2, 0, 1, 2)
-
         self.welcome_card = AnimatedDeviceCard(welcome_grid)
+        self.welcome_card.hover_changed.connect(self._set_wave_card_hover)
         self.welcome_card.setMinimumSize(250, 220)
         self.welcome_card.setMaximumSize(360, 300)
-        self.welcome_card.activated.connect(
-            lambda: self._enter_workbench(connect_if_available=True)
-        )
+        self.welcome_card.activated.connect(self._start_boot_dive)
         content.addWidget(self.welcome_card, 3, 0, 1, 2, Qt.AlignmentFlag.AlignHCenter)
 
         keyboard_name = QLabel("FURYCUBE / BY Tech  ·  M68 HE")
         keyboard_name.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         keyboard_name.setStyleSheet(
-            "color: #FAFAFA; font-family: Inter, 'Segoe UI', sans-serif; "
+            "color: #FAFAFA; font-family: Poppins; "
             "font-size: 16px; font-weight: 600;"
         )
         content.addWidget(keyboard_name, 4, 0, 1, 2)
@@ -4347,23 +4645,12 @@ class MainWindow(QMainWindow):
         keyboard_meta = QLabel("Teclado Hall Effect · USB 372E:10A3")
         keyboard_meta.setAlignment(Qt.AlignmentFlag.AlignHCenter)
         keyboard_meta.setStyleSheet(
-            "color: #8E8E93; font-family: Inter, 'Segoe UI', sans-serif; font-size: 12px;"
+            "color: #8E8E93; font-family: Poppins; font-size: 12px;"
         )
         content.addWidget(keyboard_meta, 5, 0, 1, 2)
 
-        open_button = QPushButton("Abrir painel")
-        open_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        open_button.setMinimumHeight(38)
-        open_button.setStyleSheet(
-            "QPushButton { background: #F5F5F5; color: #101010; border: 0; border-radius: 9px; "
-            "font-family: Inter, 'Segoe UI', sans-serif; font-size: 13px; font-weight: 700; padding: 0 22px; } "
-            "QPushButton:hover { background: #D4D4D4; } QPushButton:pressed { background: #A3A3A3; }"
-        )
-        open_button.clicked.connect(lambda: self._enter_workbench(connect_if_available=True))
-        content.addWidget(open_button, 6, 0, 1, 2, Qt.AlignmentFlag.AlignHCenter)
-
         welcome_grid.setStyleSheet(
-            "QWidget#welcome-grid { background: rgba(9, 9, 9, 212); border: 1px solid #2A2A2A; border-radius: 24px; }"
+            "QWidget#welcome-grid { background: transparent; border: 0; }"
         )
         ov_lay.addWidget(welcome_grid, 0, Qt.AlignmentFlag.AlignCenter)
         ov_lay.addStretch(1)
@@ -4993,6 +5280,10 @@ class MainWindow(QMainWindow):
         self.mural_import_btn.clicked.connect(self._mural_import_media)
         import_row.addWidget(self.mural_import_btn, 1)
         lib.addLayout(import_row)
+
+        web_button = QPushButton('Fundo web / HTML / Spline / Unicorn')
+        web_button.clicked.connect(self._open_web_background)
+        lib.addWidget(web_button)
 
         live_src_row = QHBoxLayout()
         live_src_row.setSpacing(6)
@@ -7753,6 +8044,131 @@ class MainWindow(QMainWindow):
         self._refresh_basic_key_inspector()
 
     # ── Priority 3: Mural Real-Time Streaming & Media Controller ──
+    def showEvent(self, event) -> None:
+        super().showEvent(event)
+        if not self._welcome_restore_scheduled:
+            self._welcome_restore_scheduled = True
+            QTimer.singleShot(0, self._restore_welcome_web)
+
+    def _restore_welcome_web(self) -> None:
+        from .web_background import read_welcome_scene
+        scene = read_welcome_scene()
+        if scene is None:
+            return
+        try:
+            self._apply_web_background('welcome', scene['kind'], scene['value'], scene.get('base', ''), persist=False)
+        except (ImportError, ValueError):
+            pass  # The original background remains available when WebEngine is missing.
+
+    def _restore_default_background(self) -> None:
+        from .web_background import scene_config_path
+        try:
+            scene_config_path().unlink(missing_ok=True)
+        except OSError as exc:
+            QMessageBox.warning(self, 'Fundo web', f'Não foi possível salvar a preferência: {exc}')
+            return
+        self.welcome_background.setCurrentWidget(self.welcome_fluid)
+
+    def _open_web_background(self) -> None:
+        try:
+            from .web_background import WebBackgroundDialog, read_welcome_scene
+            if self._web_dialog is None:
+                self._web_dialog = WebBackgroundDialog(self)
+                self._web_dialog.applied.connect(self._apply_web_background)
+                self._web_dialog.closed.connect(self._web_preview_closed)
+                scene = read_welcome_scene()
+                if scene:
+                    self._web_dialog.kind.setCurrentIndex(self._web_dialog.kind.findData(scene['kind']))
+                    self._web_dialog.editor.setPlainText(scene['value'])
+                    self._web_dialog.base = scene.get('base', '')
+            self._web_dialog.show()
+            self._web_dialog.raise_()
+            self._web_dialog.activateWindow()
+        except ImportError:
+            QMessageBox.warning(self, 'Fundo web', 'Qt WebEngine não está instalado. Instale a opção web do projeto: pip install ".[web]".')
+
+    def _apply_web_background(self, target: str, kind: str, value: str, base: str, *, persist: bool = True) -> None:
+        from .web_background import create_view, load_scene, save_welcome_scene
+        if target == 'welcome':
+            if persist:
+                try:
+                    save_welcome_scene(kind, value, base)
+                except (OSError, ValueError) as exc:
+                    QMessageBox.warning(self, 'Fundo web', f'Não foi possível salvar o fundo: {exc}')
+                    return
+            if self._welcome_web is None:
+                self._welcome_web = create_view(self.welcome_background)
+                self._welcome_web.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+                self.welcome_background.addWidget(self._welcome_web)
+                self._welcome_web.loadFinished.connect(self._welcome_web_loaded)
+            load_scene(self._welcome_web, kind, value, base)
+        elif target == 'mural':
+            self._web_last_frame = None
+            self._web_last_capture = 0.0
+            self._mural_source.set_screen_provider(self._grab_web_pil)
+            self._mural_source.load_web()
+            self._mural_mark_active_card(None)
+            self._mural_source_title = 'Prévia web'
+            self.mural_status_banner.setText('Fonte web selecionada. Mantenha a janela de prévia aberta.')
+            self._enter_workbench('mural', animate=False)
+
+    def _welcome_web_loaded(self, ok: bool) -> None:
+        if ok:
+            self.welcome_background.setCurrentWidget(self._welcome_web)
+            self._set_wave_card_hover(self.welcome_card.underMouse())
+            self._web_pointer_position = None
+            if self._is_boot_active():
+                self._web_pointer_timer.start()
+            else:
+                self._welcome_web.page().runJavaScript('window.setWaveMeshActive?.(false);')
+        else:
+            self.welcome_background.setCurrentWidget(self.welcome_fluid)
+            QMessageBox.warning(self, 'Fundo web', 'Não foi possível carregar o fundo. O fundo padrão foi restaurado.')
+
+    def _set_wave_card_hover(self, hovered: bool) -> None:
+        if self._welcome_web is not None:
+            self._welcome_web.page().runJavaScript(
+                'window.setWaveMeshHover?.(' + ('true' if hovered else 'false') + ');'
+            )
+
+    def _forward_welcome_mouse(self) -> None:
+        if (self._welcome_web is None or not self._is_boot_active()
+                or self.welcome_background.currentWidget() is not self._welcome_web
+                or not self.isActiveWindow()):
+            self._web_pointer_position = None
+            return
+        pos = self._welcome_web.mapFromGlobal(QCursor.pos())
+        if not self._welcome_web.rect().contains(pos):
+            self._web_pointer_position = None
+            return
+        xy = (pos.x(), pos.y())
+        if xy != self._web_pointer_position:
+            from .web_background import forward_mouse_position
+            self._web_pointer_position = xy
+            forward_mouse_position(self._welcome_web, *xy)
+
+    def _grab_web_pil(self):
+        from PIL import Image as PilImage
+        if self._web_dialog is None or not self._web_dialog.isVisible():
+            return None
+        now = time.monotonic()
+        if now - self._web_last_capture < 1.0 / self._web_dialog.capture_fps.value():
+            return self._web_last_frame
+        self._web_last_capture = now
+        pixmap = self._web_dialog.preview.grab()
+        if pixmap.isNull():
+            return None
+        image = pixmap.toImage().convertToFormat(QImage.Format.Format_RGB888)
+        raw = bytes(image.constBits())
+        self._web_last_frame = PilImage.frombytes('RGB', (image.width(), image.height()), raw, 'raw', 'RGB', image.bytesPerLine())
+        return self._web_last_frame
+
+    def _web_preview_closed(self) -> None:
+        if self._mural_source.kind == 'web':
+            self._mural_source.load_preset('aurora')
+            self._mural_source_title = 'Aurora'
+            self.mural_status_banner.setText('Prévia web fechada; Mural voltou ao efeito Aurora.')
+
     def _mural_mark_active_card(self, selected: QPushButton | None) -> None:
         for btn in self.mural_cards:
             btn.setProperty("active", btn is selected)
@@ -7891,6 +8307,9 @@ class MainWindow(QMainWindow):
         self._mural_settings.color_boost = bool(checked)
 
     def _mural_save_current_setup(self) -> None:
+        if self._mural_source.kind == 'web':
+            QMessageBox.information(self, 'Salvar setup', 'O conteúdo web não é salvo no setup. Salve o HTML ou JavaScript em um arquivo para reutilizá-lo.')
+            return
         name, ok = QInputDialog.getText(self, "Salvar setup local do Mural", "Nome do setup:")
         if not ok or not name.strip():
             return
@@ -8039,6 +8458,7 @@ class MainWindow(QMainWindow):
 
     def closeEvent(self, event) -> None:
         self.scan_timer.stop()
+        self._web_pointer_timer.stop()
         self._mural_timer.stop()
         self._mural_source.close_video()
         self.keyboard.set_rgb_preview_mode(False)

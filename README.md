@@ -152,3 +152,31 @@ Gera `dist/M68HE-Control` e `dist/M68HE-Control-Setup.exe` (v0.9.0, **sem assina
 # Windows
 .\.venv\Scripts\python.exe -m unittest discover -s tests -v
 ```
+
+### Fundos web experimentais (HTML, JavaScript, Paper, Spline e Unicorn)
+
+Instale a dependência opcional no ambiente virtual:
+
+```bash
+.venv/bin/python -m pip install -e '.[web]'
+```
+
+No menu **Exibir → Configurar fundo web / HTML** ou no Mural, abra o editor de fundo. Cole HTML ou JavaScript
+(módulo), escolha um arquivo local, informe uma URL HTTPS `.splinecode` ou o ID
+publicado de uma cena Unicorn. O exemplo inicial usa Paper Shaders por CDN.
+Pré-visualize e selecione **Usar na tela inicial** ou **Usar no Mural**. A janela
+de prévia precisa permanecer aberta e visível enquanto alimenta o Mural; ao fechá-la,
+o Mural volta ao preset Aurora. A captura é configurável de 1 a 30 FPS (10 por padrão).
+O menu **Exibir → Restaurar fundo padrão** volta ao gradiente existente. Cenas web não são
+salvas nos setups do Mural; mantenha o arquivo de origem para reutilização.
+Ao escolher **Usar na tela inicial**, a cena é salva nas preferências locais e
+restaurada nas próximas aberturas. Restaurar o fundo padrão remove essa preferência.
+O tipo **Wave Mesh** disponibiliza a variante noturna do fundo de ondas de pontos,
+renderizada localmente; o movimento do cursor desloca as ondas e um clique na área
+livre do fundo cria uma ondulação. A prévia também pode ser usada como fonte do Mural.
+
+O conteúdo web executa JavaScript e pode acessar a rede: use apenas conteúdo
+confiável. Recursos remotos exigem acesso à internet; compatibilidade depende de
+WebGL, da GPU, da disponibilidade dos serviços e das permissões da cena. A carga
+HTML concluída não garante que scripts e imagens externos tenham sido carregados.
+O código React/JSX precisa ser compilado para JavaScript de navegador antes do uso.

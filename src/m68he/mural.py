@@ -433,6 +433,15 @@ class MediaFrameSource:
             self._frames = []
             self._error = None
 
+    def load_web(self) -> None:
+        """Use the explicitly installed screen provider for a web preview."""
+        self.close_video()
+        with self._lock:
+            self.kind = "web"
+            self.value = "web"
+            self._frames = []
+            self._error = None
+
     def load_file(self, path: str) -> str:
         """Load local image, animated GIF/WebP, or video file. Returns detected kind."""
         self.close_video()
@@ -552,7 +561,7 @@ class MediaFrameSource:
             if fluid_fn is not None:
                 return fluid_fn()
             return render_preset_frame("aurora", time.monotonic() - self._t0)
-        if kind == "screen":
+        if kind in ("screen", "web"):
             if screen_fn is not None:
                 return screen_fn()
             return None
