@@ -19,6 +19,7 @@ from PySide6.QtCore import (
 from PySide6.QtGui import (
     QAction, QActionGroup, QColor, QFont, QIcon, QImage, QKeyEvent, QKeySequence,
     QLinearGradient, QPainter, QPainterPath, QPen, QPixmap, QShortcut,
+    QRegion,
 )
 from PySide6.QtWidgets import (
     QAbstractButton, QAbstractItemView, QApplication, QColorDialog,
@@ -29,7 +30,6 @@ from PySide6.QtWidgets import (
     QVBoxLayout, QWidget,
 )
 
-from .fluid import FluidConfig, StableFluidSim
 from .keymap import (
     KEYCODE_CATEGORIES,
     KeymapLayer,
@@ -79,7 +79,6 @@ from .themes import (
 from .transport import DeviceInfo, HidTransport, find_devices
 from .widgets import (
     FluidBackgroundWidget,
-    GlassCursorOverlay,
     KeycapPaletteTile,
     MIME_KEYCODE,
     MuralCanvasWidget,
@@ -171,7 +170,8 @@ class AnimatedDeviceCard(QWidget):
             image_data = resources.files("m68he").joinpath("assets/m68he.png").read_bytes()
             full_art = QPixmap()
             if full_art.loadFromData(image_data, "PNG"):
-                self._art = full_art
+                visible_bounds = QRegion(full_art.mask()).boundingRect()
+                self._art = full_art.copy(visible_bounds) if not visible_bounds.isEmpty() else full_art
         except (FileNotFoundError, OSError):
             pass
 
@@ -224,8 +224,8 @@ class AnimatedDeviceCard(QWidget):
             content = card.adjusted(28, 28, -28, -28)
             size = self._art.size()
             image_area = QSize(
-                round(content.width() * 0.64),
-                round(content.height() * 0.64),
+                round(content.width() * 0.88),
+                round(content.height() * 0.72),
             )
             size.scale(image_area, Qt.AspectRatioMode.KeepAspectRatio)
             target = QRectF(
@@ -3414,9 +3414,6 @@ class MainWindow(QMainWindow):
         self._keymap_drafts: dict[tuple[int, int], dict[int, int]] = {}
         self._keymap_test_active: bool = False
 
-        # Shared Stable Fluids simulation (72x42 high-contrast plasma — also feeds Mural "fluid" source)
-        self._fluid_sim = StableFluidSim(FluidConfig(width=72, height=42))
-
         # Mural engine state (Priority 3)
         self._device_features: DeviceFeatures = DeviceFeatures()
         self._mural_strategy: MuralStrategy = select_mural_strategy(self._device_features)
@@ -4097,11 +4094,6 @@ class MainWindow(QMainWindow):
                 editing_input = isinstance(focus_w, (QSpinBox, QDoubleSpinBox, QLineEdit))
                 if not editing_input:
                     key_id = map_key_event_to_id(event)
-                    if etype == QEvent.Type.KeyPress and hasattr(self, "welcome_fluid"):
-                        # Inject keypress impulse into the Stable Fluids simulation
-                        nx = ((key_id or 35) % 16) / 16.0
-                        ny = 0.25 + (((key_id or 35) // 16) % 5) * 0.12
-                        self.welcome_fluid.inject_keypress(max(0.08, min(0.92, nx)), max(0.15, min(0.85, ny)))
                     if etype == QEvent.Type.KeyPress and self._keymap_test_active and hasattr(self, "basic_test_output"):
                         qt_text = event.text().strip() or QKeySequence(event.key()).toString()
                         self.basic_test_output.setText(
@@ -4113,23 +4105,6 @@ class MainWindow(QMainWindow):
                             self.keyboard.press_physical_key(key_id)
                         else:
                             self.keyboard.release_physical_key(key_id)
-
-        if (
-            etype in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress)
-            and self.isVisible()
-            and hasattr(self, "_boot_screen")
-            and hasattr(self, "welcome_fluid")
-            and self._is_boot_active()
-            and isinstance(watched, QWidget)
-            and watched.window() is self
-        ):
-            gpos = event.globalPosition().toPoint()
-            local_pt = self.welcome_fluid.mapFromGlobal(gpos)
-            if self.welcome_fluid.rect().contains(local_pt):
-                self.welcome_fluid.inject_pointer(
-                    QPointF(local_pt),
-                    click=(etype == QEvent.Type.MouseButtonPress),
-                )
 
         if (
             etype in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress)
@@ -4283,7 +4258,7 @@ class MainWindow(QMainWindow):
         self._profiles_page()
         self._monitor_page()
 
-    # ── Full-Window Boot Screen with Reactive Stable Fluids 2D Background (Prioridade 4) ──
+    # ── Full-window boot screen with lightweight monochrome background ──
     def _is_boot_active(self) -> bool:
         return hasattr(self, "_root_mode_stack") and self._root_mode_stack.currentWidget() is self._boot_screen
 
@@ -4309,11 +4284,11 @@ class MainWindow(QMainWindow):
         grid.setContentsMargins(0, 0, 0, 0)
         grid.setSpacing(0)
 
-        self.welcome_fluid = FluidBackgroundWidget(self._fluid_sim, fps=28, parent=container)
+        self.welcome_fluid = FluidBackgroundWidget(fps=24, parent=container)
         self.welcome_fluid.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         grid.addWidget(self.welcome_fluid, 0, 0)
 
-        # Share this single Stable Fluids simulation directly with Mural when "fluid" source is active
+        # Reuse the welcome gradient as Mural's monochrome fluid source.
         self._mural_source.set_fluid_provider(self.welcome_fluid.export_pil_image)
 
         overlay = QWidget(container)
@@ -4322,16 +4297,78 @@ class MainWindow(QMainWindow):
         ov_lay.setContentsMargins(28, 28, 28, 28)
         ov_lay.addStretch(1)
 
-        self.welcome_card = AnimatedDeviceCard(overlay)
+        welcome_grid = QWidget(overlay)
+        welcome_grid.setObjectName("welcome-grid")
+        welcome_grid.setMaximumWidth(620)
+        content = QGridLayout(welcome_grid)
+        content.setContentsMargins(34, 28, 34, 30)
+        content.setHorizontalSpacing(12)
+        content.setVerticalSpacing(8)
+
+        eyebrow = QLabel("M68 HE CONTROL")
+        eyebrow.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        eyebrow.setStyleSheet(
+            "color: #A3A3A3; font-family: Inter, 'Segoe UI', sans-serif; "
+            "font-size: 11px; font-weight: 700; letter-spacing: 2px;"
+        )
+        content.addWidget(eyebrow, 0, 0, 1, 2)
+
+        welcome_title = QLabel("Bem-vindo!")
+        welcome_title.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        welcome_title.setStyleSheet(
+            "color: #F5F5F5; font-family: Inter, 'Segoe UI', sans-serif; "
+            "font-size: 34px; font-weight: 700; letter-spacing: -0.5px;"
+        )
+        content.addWidget(welcome_title, 1, 0, 1, 2)
+
+        welcome_subtitle = QLabel("Driver de PC para configurar seu teclado magnético.")
+        welcome_subtitle.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        welcome_subtitle.setStyleSheet(
+            "color: #B8B8B8; font-family: Inter, 'Segoe UI', sans-serif; font-size: 14px;"
+        )
+        content.addWidget(welcome_subtitle, 2, 0, 1, 2)
+
+        self.welcome_card = AnimatedDeviceCard(welcome_grid)
+        self.welcome_card.setMinimumSize(250, 220)
+        self.welcome_card.setMaximumSize(360, 300)
         self.welcome_card.activated.connect(
             lambda: self._enter_workbench(connect_if_available=True)
         )
-        ov_lay.addWidget(self.welcome_card, 0, Qt.AlignmentFlag.AlignCenter)
+        content.addWidget(self.welcome_card, 3, 0, 1, 2, Qt.AlignmentFlag.AlignHCenter)
+
+        keyboard_name = QLabel("FURYCUBE / BY Tech  ·  M68 HE")
+        keyboard_name.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        keyboard_name.setStyleSheet(
+            "color: #FAFAFA; font-family: Inter, 'Segoe UI', sans-serif; "
+            "font-size: 16px; font-weight: 600;"
+        )
+        content.addWidget(keyboard_name, 4, 0, 1, 2)
+
+        keyboard_meta = QLabel("Teclado Hall Effect · USB 372E:10A3")
+        keyboard_meta.setAlignment(Qt.AlignmentFlag.AlignHCenter)
+        keyboard_meta.setStyleSheet(
+            "color: #8E8E93; font-family: Inter, 'Segoe UI', sans-serif; font-size: 12px;"
+        )
+        content.addWidget(keyboard_meta, 5, 0, 1, 2)
+
+        open_button = QPushButton("Abrir painel")
+        open_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        open_button.setMinimumHeight(38)
+        open_button.setStyleSheet(
+            "QPushButton { background: #F5F5F5; color: #101010; border: 0; border-radius: 9px; "
+            "font-family: Inter, 'Segoe UI', sans-serif; font-size: 13px; font-weight: 700; padding: 0 22px; } "
+            "QPushButton:hover { background: #D4D4D4; } QPushButton:pressed { background: #A3A3A3; }"
+        )
+        open_button.clicked.connect(lambda: self._enter_workbench(connect_if_available=True))
+        content.addWidget(open_button, 6, 0, 1, 2, Qt.AlignmentFlag.AlignHCenter)
+
+        welcome_grid.setStyleSheet(
+            "QWidget#welcome-grid { background: rgba(9, 9, 9, 212); border: 1px solid #2A2A2A; border-radius: 24px; }"
+        )
+        ov_lay.addWidget(welcome_grid, 0, Qt.AlignmentFlag.AlignCenter)
         ov_lay.addStretch(1)
 
         grid.addWidget(overlay, 0, 0)
-        self.boot_glass_cursor = GlassCursorOverlay(self.welcome_fluid, container)
-        self.boot_glass_cursor.raise_()
         return container
 
     def _register(self, route: str, widget: QWidget) -> None:
@@ -4966,10 +5003,10 @@ class MainWindow(QMainWindow):
         self.mural_screen_btn.clicked.connect(self._mural_select_screen_capture)
         live_src_row.addWidget(self.mural_screen_btn, 1)
 
-        self.mural_fluid_btn = QPushButton("Fluido reativo")
+        self.mural_fluid_btn = QPushButton("Gradiente fluido")
         self.mural_fluid_btn.setProperty("role", "quick-btn")
         self.mural_fluid_btn.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.mural_fluid_btn.setToolTip("Alimenta o Mural com a mesma simulação Stable Fluids da tela inicial")
+        self.mural_fluid_btn.setToolTip("Alimenta o Mural com o mesmo gradiente monocromático da tela inicial")
         self.mural_fluid_btn.clicked.connect(self._mural_select_fluid)
         live_src_row.addWidget(self.mural_fluid_btn, 1)
         lib.addLayout(live_src_row)
@@ -7807,9 +7844,9 @@ class MainWindow(QMainWindow):
     def _mural_select_fluid(self) -> None:
         self._mural_source.load_fluid()
         self._mural_mark_active_card(None)
-        self._mural_source_title = "Fluido reativo (Stable Fluids)"
+        self._mural_source_title = "Gradiente fluido (preto e cinza)"
         self.mural_status_banner.setText(
-            "Fonte 'Fluido reativo' ativa: a mesma simulação Stable Fluids alimenta tela inicial e teclado."
+            "Fonte 'Gradiente fluido' ativa: o mesmo fundo preto e cinza alimenta tela inicial e teclado."
         )
         self._tick_mural_frame()
 
@@ -7991,7 +8028,7 @@ class MainWindow(QMainWindow):
                 keepalive_s=self._mural_settings.keepalive_seconds,
             )
 
-    # ── Priority 4: Welcome Stable Fluids Controls ──
+    # ── Welcome background controls ──
     def _toggle_fluid_reduced_motion(self) -> None:
         nxt = not self.welcome_fluid.is_reduced_motion()
         self.welcome_fluid.set_reduced_motion(nxt)

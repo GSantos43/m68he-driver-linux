@@ -4,14 +4,14 @@ Aplicativo desktop local (Qt / Python / HID) para configurar e diagnosticar o te
 
 ## Recursos atuais (v0.9.0)
 
-- **Tela inicial "Bem-vindo! Driver de PC" com fundo fluido reativo (Stable Fluids 2D) — NOVO na v0.9.0**:
-  - Simulação 2D de velocidade e corante no estilo Jos Stam (`src/m68he/fluid.py`: advecção semi-Lagrangiana, difusão amortecida, projeção de pressão e confinamento de vorticidade) com veios luminosos azul elétrico/ciano, resposta ao mouse, clique e teclas físicas, pausa automática quando oculto e controles de **Movimento reduzido** / **Desligar fundo**.
-  - A mesma simulação pode ser escolhida como fonte **Fluido reativo** no Mural (uma única simulação para tela e teclado).
+- **Tela inicial "Bem-vindo! Driver de PC" com fundo fluido monocromático**:
+  - Gradientes preto e cinza, animados de forma sutil e com custo baixo de CPU; o fundo pausa automaticamente quando oculto e mantém os controles de **Movimento reduzido** / **Desligar fundo**.
+  - O mesmo gradiente pode ser escolhido como fonte **Gradiente fluido** no Mural.
 - **Chave básica e camadas funcionais (`0x83/p`, `0x03/p`, `0x11/p`) — NOVO na v0.9.0**:
   - Seletor de **Camada padrão** (`Normal=0`), **Camada Fn** (`Fn1=1`) e **Camada Fn1** (`Fn2=2`) + seletor **Windows / Mac** (`p = (layer & 3) | ((system & 7) << 2)`), teste de tecla e redefinição de camada (`0x11/p [01]`) com backup JSON automático e confirmação.
   - Catálogo pesquisável com todas as categorias (**Chave completa**, **Chave básica** incluindo ISO pt-BR `Ç`/`<`/acentos/`Fn`, **Mouse**, **Editar**, **Navegação**, **Windows**, **Eficiência**, **Sistema**, **Multimídia**, **Iluminação**), seleção por clique, arrastar para a tecla física ou teclado, construtor **Rapid Fire (`0x10`)** e preservação integral em 32 bits de códigos especiais não documentados (`0x07`, `0x09`, `0x11`).
-- **Mural reativo a imagem, GIF, vídeo, captura de tela e fluido (`0x08/01` e `0x08/02`) — NOVO na v0.9.0**:
-  - Galeria pessoal **My effects** local (sem nuvem), presets (incluindo **Quadrantes** de calibração), captura de tela com diálogo de escolha/permissão, fonte **Fluido reativo** compartilhada e salvamento de setups locais em JSON.
+- **Mural reativo a imagem, GIF, vídeo, captura de tela e gradiente fluido (`0x08/01` e `0x08/02`) — NOVO na v0.9.0**:
+  - Galeria pessoal **My effects** local (sem nuvem), presets (incluindo **Quadrantes** de calibração), captura de tela com diálogo de escolha/permissão, fonte **Gradiente fluido** compartilhada e salvamento de setups locais em JSON.
   - Canvas central com overlay do teclado recortável (4 alças, arrastar, zoom, girar 90°), média de área em 320×180, controle de brilho, realce de cor, estratégia `wired-fallback` com fila de tamanho 1, deduplicação de frames, estatísticas de FPS/enviados/ignorados/descartados e restauração automática do `MainRgb` ao parar, desconectar ou fechar.
 - **Editor de Modo Personalizado por tecla (ID 19) com máquina de estados honesta**:
   - Operações serializadas com controle de época/geração, leitura inicial `0x86/0x00` obrigatória antes de gravar, lotes de até 11 teclas em `0x06/0x00` e preservação do `dirty set` até confirmação independente em `0x86/0x00`.

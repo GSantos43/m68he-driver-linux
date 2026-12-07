@@ -1,8 +1,9 @@
-"""Dedicated Qt widgets for Stable Fluids boot background, Mural overlay, and Visual Full Keyboard picker."""
+"""Qt widgets for the welcome gradient, Mural overlay, and keyboard picker."""
 
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+import math
 import time
 
 from PIL import Image
@@ -11,7 +12,6 @@ from PySide6.QtGui import (
     QColor,
     QDrag,
     QFont,
-    QCursor,
     QImage,
     QLinearGradient,
     QMouseEvent,
@@ -24,124 +24,35 @@ from PySide6.QtGui import (
 )
 from PySide6.QtWidgets import QFrame, QPushButton, QSizePolicy, QWidget
 
-from .fluid import FluidConfig, StableFluidSim
 from .mural import KeyRect, MuralCrop
 from .themes import OBSIDIAN_THEME, ThemeSpec
 
 MIME_KEYCODE = "application/x-m68he-keycode"
 
 
-class GlassCursorOverlay(QWidget):
-    """Mouse-following frosted-glass magnifier for the application's own interface."""
-
-    DIAMETER = 148
-    ZOOM = 1.34
-
-    def __init__(self, source: QWidget, parent: QWidget) -> None:
-        super().__init__(parent)
-        self._source = source
-        self._center: QPointF | None = None
-        self._capture = QPixmap()
-        self.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
-        self._tracker = QTimer(self)
-        self._tracker.setInterval(16)
-        self._tracker.timeout.connect(self._track_cursor)
-
-    def showEvent(self, event) -> None:  # type: ignore[override]
-        super().showEvent(event)
-        self._tracker.start()
-
-    def hideEvent(self, event) -> None:  # type: ignore[override]
-        self._tracker.stop()
-        super().hideEvent(event)
-
-    def _track_cursor(self) -> None:
-        if not self._source.isVisible():
-            self._center = None
-            self._capture = QPixmap()
-            self.update()
-            return
-        self.setGeometry(self._source.geometry())
-        point = self._source.mapFromGlobal(QCursor.pos())
-        if not self._source.rect().contains(point):
-            self._center = None
-            self._capture = QPixmap()
-            self.update()
-            return
-        center = QPointF(point)
-        if self._center is not None and (center - self._center).manhattanLength() < 1.0:
-            return
-        self._center = center
-        sample = max(1, round(self.DIAMETER / self.ZOOM))
-        sample_rect = QRect(
-            round(center.x() - sample / 2),
-            round(center.y() - sample / 2),
-            sample,
-            sample,
-        )
-        if not self._source.rect().contains(sample_rect):
-            self._center = None
-            self._capture = QPixmap()
-            self.update()
-            return
-        self._capture = self._source.grab(sample_rect)
-        self.update()
-
-    def paintEvent(self, _event) -> None:  # type: ignore[override]
-        if self._center is None or self._capture.isNull():
-            return
-        painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.Antialiasing, True)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
-        radius = self.DIAMETER / 2
-        lens = QRectF(self._center.x() - radius, self._center.y() - radius, self.DIAMETER, self.DIAMETER)
-        painter.setPen(Qt.PenStyle.NoPen)
-        painter.setBrush(QColor(0, 0, 0, 52))
-        painter.drawEllipse(lens.translated(0, 5))
-
-        clip = QPainterPath()
-        clip.addEllipse(lens)
-        painter.save()
-        painter.setClipPath(clip)
-        blurred = self._capture.scaled(36, 36, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        blurred = blurred.scaled(self.DIAMETER, self.DIAMETER, Qt.AspectRatioMode.IgnoreAspectRatio, Qt.TransformationMode.SmoothTransformation)
-        painter.drawPixmap(lens.toRect(), blurred)
-        painter.setOpacity(0.54)
-        painter.drawPixmap(lens.toRect(), self._capture)
-        painter.setOpacity(1.0)
-        sheen = QRadialGradient(lens.left() + radius * 0.34, lens.top() + radius * 0.28, radius * 1.15)
-        sheen.setColorAt(0.0, QColor(255, 255, 255, 85))
-        sheen.setColorAt(0.38, QColor(226, 241, 255, 25))
-        sheen.setColorAt(1.0, QColor(255, 255, 255, 0))
-        painter.fillRect(lens, sheen)
-        painter.restore()
-
-        painter.setPen(QPen(QColor(255, 255, 255, 170), 1.25))
-        painter.setBrush(Qt.BrushStyle.NoBrush)
-        painter.drawEllipse(lens.adjusted(0.625, 0.625, -0.625, -0.625))
-        painter.end()
-
-
 class FluidBackgroundWidget(QWidget):
-    """High-contrast 2D Stable Fluids background with additive bloom, continuous pointer trails & auto-pause."""
+    """Low-cost, monochrome fluid-style background for the welcome screen.
+
+    The previous Stable Fluids solver was attractive but expensive: every frame
+    performed several CPU simulation passes before painting the screen.  This
+    widget keeps the same public API for the Mural source, but renders only a
+    few slowly moving black/grey gradients.
+    """
 
     frame_updated = Signal()
 
     def __init__(
         self,
-        sim: StableFluidSim | None = None,
         *,
-        fps: int = 28,
+        fps: int = 24,
         parent: QWidget | None = None,
     ) -> None:
         super().__init__(parent)
-        self.sim = sim or StableFluidSim(FluidConfig(width=72, height=42))
-        self._fps = max(8, min(30, int(fps)))
+        self._fps = max(8, min(24, int(fps)))
         self._enabled = True
         self._reduced_motion = False
-        self._last_norm: tuple[float, float] | None = None
         self._last_tick = time.monotonic()
+        self._phase = 0.0
         self._fps_frames = 0
         self._fps_t0 = time.monotonic()
         self._measured_fps = 0.0
@@ -153,7 +64,6 @@ class FluidBackgroundWidget(QWidget):
 
     def set_enabled(self, enabled: bool) -> None:
         self._enabled = bool(enabled)
-        self.sim.set_paused(not self._enabled)
         if self._enabled and self.isVisible():
             self._last_tick = time.monotonic()
             self._timer.start()
@@ -163,7 +73,6 @@ class FluidBackgroundWidget(QWidget):
 
     def set_reduced_motion(self, reduced: bool) -> None:
         self._reduced_motion = bool(reduced)
-        self.sim.set_reduced_motion(self._reduced_motion)
         self._timer.setInterval(240 if self._reduced_motion else int(1000 / self._fps))
         self.update()
 
@@ -173,35 +82,23 @@ class FluidBackgroundWidget(QWidget):
     def is_reduced_motion(self) -> bool:
         return self._reduced_motion
 
-    def inject_pointer(self, pos: QPointF, *, click: bool = False) -> None:
-        if not self._enabled or self.width() <= 0 or self.height() <= 0:
-            return
-        nx = max(0.02, min(0.98, pos.x() / float(self.width())))
-        ny = max(0.02, min(0.98, pos.y() / float(self.height())))
-        if click:
-            self.sim.inject_burst(nx, ny)
-            self._last_norm = (nx, ny)
-            return
-        if self._last_norm is not None:
-            px, py = self._last_norm
-            dx = nx - px
-            dy = ny - py
-            if abs(dx) + abs(dy) > 0.002:
-                vx = max(-3.2, min(3.2, dx * 32.0))
-                vy = max(-3.2, min(3.2, dy * 32.0))
-                self.sim.inject_trail(px, py, nx, ny, vx, vy, blue=0.95, cyan=1.18, radius=0.062)
-        self._last_norm = (nx, ny)
-
-    def inject_keypress(self, norm_x: float = 0.5, norm_y: float = 0.55) -> None:
-        if self._enabled:
-            self.sim.inject_keypress(norm_x, norm_y)
-
     def export_pil_image(self) -> Image.Image:
-        """Return current Stable Fluids frame as a PIL RGB image (unified Mural source)."""
-        if self._enabled and not self._timer.isActive():
-            self.sim.step(0.032)
-        w, h = self.sim.frame_size
-        return Image.frombytes("RGB", (w, h), self.sim.rgb_bytes())
+        """Return the same animated monochrome gradient for Mural's fluid source."""
+        width, height = 72, 42
+        phase = self._phase if self._enabled else 0.0
+        data = bytearray(width * height * 3)
+        for y in range(height):
+            for x in range(width):
+                nx = x / (width - 1)
+                ny = y / (height - 1)
+                glow_a = math.exp(-(((nx - (0.22 + math.sin(phase) * 0.10)) / 0.48) ** 2
+                                    + ((ny - (0.72 + math.cos(phase * 0.7) * 0.08)) / 0.42) ** 2))
+                glow_b = math.exp(-(((nx - (0.80 + math.cos(phase * 0.8) * 0.09)) / 0.44) ** 2
+                                    + ((ny - (0.22 + math.sin(phase * 0.6) * 0.07)) / 0.36) ** 2))
+                shade = min(58, round(7 + 28 * glow_a + 23 * glow_b))
+                offset = (y * width + x) * 3
+                data[offset:offset + 3] = bytes((shade, shade, shade))
+        return Image.frombytes("RGB", (width, height), bytes(data))
 
     def showEvent(self, event) -> None:  # type: ignore[override]
         super().showEvent(event)
@@ -213,14 +110,6 @@ class FluidBackgroundWidget(QWidget):
         super().hideEvent(event)
         self._timer.stop()
 
-    def mouseMoveEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
-        self.inject_pointer(event.position(), click=False)
-        super().mouseMoveEvent(event)
-
-    def mousePressEvent(self, event: QMouseEvent) -> None:  # type: ignore[override]
-        self.inject_pointer(event.position(), click=True)
-        super().mousePressEvent(event)
-
     @property
     def measured_fps(self) -> float:
         return self._measured_fps
@@ -229,7 +118,8 @@ class FluidBackgroundWidget(QWidget):
         now = time.monotonic()
         dt = min(0.05, max(0.01, now - self._last_tick))
         self._last_tick = now
-        self.sim.step(dt)
+        if not self._reduced_motion:
+            self._phase = (self._phase + dt * 0.32) % math.tau
         self._fps_frames += 1
         elapsed = now - self._fps_t0
         if elapsed >= 0.5:
@@ -241,45 +131,25 @@ class FluidBackgroundWidget(QWidget):
 
     def paintEvent(self, _event) -> None:  # type: ignore[override]
         painter = QPainter(self)
-        painter.setRenderHint(QPainter.RenderHint.SmoothPixmapTransform, True)
         rect = self.rect()
-        if not self._enabled:
-            painter.fillRect(rect, QColor("#03050B"))
-            g1 = QRadialGradient(rect.width() * 0.85, rect.height() * 0.16, rect.width() * 0.48)
-            g1.setColorAt(0.0, QColor(0, 145, 255, 68))
-            g1.setColorAt(0.45, QColor(0, 90, 210, 24))
-            g1.setColorAt(1.0, QColor(0, 0, 0, 0))
-            painter.fillRect(rect, g1)
-            g2 = QRadialGradient(rect.width() * 0.12, rect.height() * 0.86, rect.width() * 0.40)
-            g2.setColorAt(0.0, QColor(0, 225, 255, 48))
-            g2.setColorAt(1.0, QColor(0, 0, 0, 0))
-            painter.fillRect(rect, g2)
-            painter.end()
-            return
+        painter.fillRect(rect, QColor("#050505"))
+        if self._enabled and not rect.isEmpty():
+            phase = self._phase
+            fields = (
+                (0.22 + math.sin(phase) * 0.10, 0.72 + math.cos(phase * 0.7) * 0.08, 0.58, QColor(76, 76, 76, 112)),
+                (0.80 + math.cos(phase * 0.8) * 0.09, 0.22 + math.sin(phase * 0.6) * 0.07, 0.50, QColor(58, 58, 58, 96)),
+                (0.55 + math.sin(phase * 0.45) * 0.08, 0.48, 0.40, QColor(38, 38, 38, 70)),
+            )
+            for x, y, radius, color in fields:
+                gradient = QRadialGradient(x * rect.width(), y * rect.height(), radius * max(rect.width(), rect.height()))
+                gradient.setColorAt(0.0, color)
+                gradient.setColorAt(0.58, QColor(color.red(), color.green(), color.blue(), color.alpha() // 3))
+                gradient.setColorAt(1.0, QColor(0, 0, 0, 0))
+                painter.fillRect(rect, gradient)
 
-        w, h = self.sim.frame_size
-        raw = self.sim.rgb_bytes()
-        base_img = QImage(raw, w, h, w * 3, QImage.Format.Format_RGB888)
-        painter.drawImage(rect, base_img)
-
-        # Additive bloom pass over high-energy electric-blue/cyan plasma veins
-        bloom_raw = self.sim.bloom_bytes()
-        bloom_img = QImage(bloom_raw, w, h, w * 3, QImage.Format.Format_RGB888)
-        painter.save()
-        painter.setCompositionMode(QPainter.CompositionMode.CompositionMode_Plus)
-        painter.setOpacity(0.55)
-        painter.drawImage(rect.adjusted(-14, -10, 14, 10), bloom_img)
-        painter.setOpacity(0.30)
-        painter.drawImage(rect.adjusted(-28, -20, 28, 20), bloom_img)
-        painter.restore()
-
-        # Subtle center-readability vignette keeping upper-right & lower-left veins radiant
-        vignette = QRadialGradient(
-            rect.width() * 0.5, rect.height() * 0.48, max(rect.width(), rect.height()) * 0.62
-        )
-        vignette.setColorAt(0.0, QColor(3, 6, 14, 132))
-        vignette.setColorAt(0.52, QColor(3, 6, 14, 72))
-        vignette.setColorAt(1.0, QColor(2, 4, 10, 32))
+        vignette = QRadialGradient(rect.center(), max(rect.width(), rect.height()) * 0.68)
+        vignette.setColorAt(0.0, QColor(0, 0, 0, 0))
+        vignette.setColorAt(1.0, QColor(0, 0, 0, 130))
         painter.fillRect(rect, vignette)
         painter.end()
 
