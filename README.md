@@ -1,0 +1,154 @@
+# M68 HE Control
+
+Aplicativo desktop local (Qt / Python / HID) para configurar e diagnosticar o teclado **FURYCUBE / BY Tech M68 HE** (`USB 372E:10A3`) no **Linux** e no **Windows**.
+
+## Recursos atuais (v0.9.0)
+
+- **Tela inicial "Bem-vindo! Driver de PC" com fundo fluido reativo (Stable Fluids 2D) — NOVO na v0.9.0**:
+  - Simulação 2D de velocidade e corante no estilo Jos Stam (`src/m68he/fluid.py`: advecção semi-Lagrangiana, difusão amortecida, projeção de pressão e confinamento de vorticidade) com veios luminosos azul elétrico/ciano, resposta ao mouse, clique e teclas físicas, pausa automática quando oculto e controles de **Movimento reduzido** / **Desligar fundo**.
+  - A mesma simulação pode ser escolhida como fonte **Fluido reativo** no Mural (uma única simulação para tela e teclado).
+- **Chave básica e camadas funcionais (`0x83/p`, `0x03/p`, `0x11/p`) — NOVO na v0.9.0**:
+  - Seletor de **Camada padrão** (`Normal=0`), **Camada Fn** (`Fn1=1`) e **Camada Fn1** (`Fn2=2`) + seletor **Windows / Mac** (`p = (layer & 3) | ((system & 7) << 2)`), teste de tecla e redefinição de camada (`0x11/p [01]`) com backup JSON automático e confirmação.
+  - Catálogo pesquisável com todas as categorias (**Chave completa**, **Chave básica** incluindo ISO pt-BR `Ç`/`<`/acentos/`Fn`, **Mouse**, **Editar**, **Navegação**, **Windows**, **Eficiência**, **Sistema**, **Multimídia**, **Iluminação**), seleção por clique, arrastar para a tecla física ou teclado, construtor **Rapid Fire (`0x10`)** e preservação integral em 32 bits de códigos especiais não documentados (`0x07`, `0x09`, `0x11`).
+- **Mural reativo a imagem, GIF, vídeo, captura de tela e fluido (`0x08/01` e `0x08/02`) — NOVO na v0.9.0**:
+  - Galeria pessoal **My effects** local (sem nuvem), presets (incluindo **Quadrantes** de calibração), captura de tela com diálogo de escolha/permissão, fonte **Fluido reativo** compartilhada e salvamento de setups locais em JSON.
+  - Canvas central com overlay do teclado recortável (4 alças, arrastar, zoom, girar 90°), média de área em 320×180, controle de brilho, realce de cor, estratégia `wired-fallback` com fila de tamanho 1, deduplicação de frames, estatísticas de FPS/enviados/ignorados/descartados e restauração automática do `MainRgb` ao parar, desconectar ou fechar.
+- **Editor de Modo Personalizado por tecla (ID 19) com máquina de estados honesta**:
+  - Operações serializadas com controle de época/geração, leitura inicial `0x86/0x00` obrigatória antes de gravar, lotes de até 11 teclas em `0x06/0x00` e preservação do `dirty set` até confirmação independente em `0x86/0x00`.
+  - Quando o firmware `02 01` ecoa `0x06/0x00` sem alterar `0x86/0x00` (em efeito 19 ativo), a UI exibe honestamente **Não salvo**, mantém o rascunho visível e oferece **Tentar novamente**, **Descartar rascunho** e **Diagnóstico** por ID (veja [`docs/M68HE-RGB-KEYMAP-MURAL-COMMANDS.md`](docs/M68HE-RGB-KEYMAP-MURAL-COMMANDS.md)).
+- **Foco nos LEDs físicos (`0x08/0x01`) + interação avançada no mapa (`KeyboardView`)**:
+  - **Foco físico em RAM (`0x08/0x01`)**: ao selecionar teclas nas telas de configuração (*Parâmetros*, *Chave básica*, *Chave avançada*, *Macro*), envia atualização em RAM (`updateRGB`) acendendo as selecionadas em branco e apagando as demais sem regravar a flash, restaurando o efeito anterior ao desmarcar ou trocar de página. O mapa visual do software permanece sempre aceso normalmente.
+  - **Seleção múltipla por rastro com o mouse segurado**: segurar e arrastar o mouse sobre o mapa traça um rastro suave e seleciona apenas as teclas por onde o cursor passa (`Shift` soma à seleção e `Ctrl` soma ou remove por rastro).
+  - **Feedback ao vivo do teclado físico**: ao pressionar qualquer tecla física não selecionada, a tecla pisca/acende no componente; enquanto mantida pressionada, a animação se sustenta com pulso suave e apaga gradualmente ao soltar.
+- **Barra de título própria (sem barra do sistema) e animações em todos os temas**:
+  - Janela sem bordas do sistema (`FramelessWindowHint`) com barra superior própria unificada nos 4 temas: navegação por histórico (`←` / `→` / `Alt+←` / `Alt+→`), botão animado de recolher/expandir barra lateral (`Ctrl+B`), menus próprios (`Arquivo`, `Editar`, `Exibir`, `Ajuda`), arraste/maximização nativa e controles `─`, `□`, `×` à direita, além de redimensionamento pelas bordas da janela.
+  - Animações suaves em todos os temas: `ToggleSwitch` com deslizamento e interpolação de cor animados (`OutCubic`), troca de páginas em `AnimatedStackedWidget` com `fade-out` + `fade-in` e `translate`, retração animada da barra lateral e transição suave do indicador de curso magnético (`SwitchDepthWidget`).
+- **Tela de Temas com 4 temas completos e logo M68 Control**:
+  - Página dedicada **Temas** em **Personalização → Temas** (grade 2×2 com `ThemeMockupPreview`), aplicação instantânea ao clicar no cartão/botão e persistência automática entre sessões (`~/.config/m68he-control/settings.json` no Linux e `%APPDATA%\M68HE-Control\settings.json` no Windows).
+  - **Shadcn Light** (`src/m68he/theme_shadcn_light.qss`) e **Shadcn Dark** (`src/m68he/theme_shadcn_dark.qss`): baseados nos 17 designs do Figma (`Logo · M68 Control` + 8 telas claras + 8 telas escuras), trazendo o monograma geométrico **M68 Control** (`src/m68he/assets/m68-logo-mark.svg`), cabeçalho dedicado do menu lateral com cartão de status do dispositivo e seletor de perfil, superfícies monocromáticas (`#FFFFFF`/`#FAFAFA`/`#E5E5E5` no claro e `#0A0A0A`/`#141414`/`#262626` no escuro), botões primários de alto contraste (`#171717` / `#FAFAFA`) e indicadores em verde pastel (`#4A9E6B` / `#A7E8BD`).
+  - **iOS Dark** (`src/m68he/theme_ios.qss`): baseado nos 8 designs iOS/macOS do Figma (`#000000`, `#1C1C1E`/`#2C2C2E`, pílulas arredondadas e azul `#0091FF`).
+  - **Obsidian Dark** (`src/m68he/theme.qss`): tema padrão técnico com destaque esmeralda `#3DDC97`.
+  - Suporte via CLI `--theme shadcn_light|shadcn_dark|ios|obsidian`.
+- **Identidade visual própria e interface Qt refinada**: ícone vetorial/raster próprio (`src/m68he/assets/m68he-control.svg`, `.png` e `packaging/m68he-control.ico`), barra superior com status de conexão e layout detectado, menu lateral com ícones e organização fiel às telas de referência (RGB, Mural, Chave básica/avançada, Macro, Parâmetros, Temas, Funções, Visão geral, Perfis e Monitor HID).
+- **Iluminação RGB principal (`0x84/0x01` / `0x04/0x01`) — NOVO na v0.3.0**:
+  - Serviço dedicado separado da UI (`src/m68he/lighting.py`), compartilhando `protocol.py` e `transport.py` entre Linux e Windows.
+  - Execução HID em thread dedicada (`HidWorker`), sem travar o thread visual durante conexão, leitura ou gravação.
+  - Seletor dos efeitos padrão (`0–18`, incluindo `Desligado`, `Luz fixa` e `Respiração`), `Modo personalizado (19)` exibido como somente leitura, toggle **Cor aleatória** (índice 7 com staging automático de canais RGB), 7 swatches de cor fixa (índice 0), seletor HSV interativo + diálogo de cor, brilho (`0–20`) e velocidade (`1–4`).
+  - Aplicação ao vivo no clique/arraste para efeitos, cores, cor aleatória, brilho e velocidade (com debounce suave nos controles deslizantes); **Aplicar ao teclado** confirma e fixa o novo estado de referência, e **Restaurar lido** reverte UI e hardware para a última leitura confirmada. Nenhuma escrita automática ao abrir ou alternar de página; preservação dos valores ao trocar de tela.
+- **Mapa de teclado interativo (ISO pt-BR 69 teclas / ANSI 68 teclas)**: legendas conferidas contra o teclado físico ISO pt-BR, indicadores por tecla (profundidade de acionamento lida do teclado e emblema de Rapid Trigger), seleção individual ou múltipla (`Ctrl+clique` / `Shift+clique`) e painel **Seleção rápida** (`Selecionar tudo`, `Seleção reversa`, `Desmarcar`, `WASD`, `Teclas de seta` e `Ler todas as teclas`).
+- **Acionamento por tecla (`0x93` / `0x13`) e Rapid Trigger (`0x99` / `0x19`)**: leitura individual ou em lote de todas as 69 teclas em segundo plano, visualizador interativo de curso do switch magnético (`0,10–3,40 mm`), controles sincronizados e escrita seguida de leitura de confirmação (*readback*).
+- **Diagnóstico real**:
+  - **Visão geral do dispositivo**: produto, fabricante, VID:PID, revisão USB, serial, caminho HID (`hidraw` no Linux), UUID/variante e bytes de firmware (`0x82/0x02`).
+  - **Teste de teclas avançado**: captura local em tempo real de eventos `Key down` / `Key up`.
+  - **Monitor HID**: registro TX/RX em tempo real do tráfego HID deste processo no relatório `0x09` (64 bytes), com contador e cópia para a área de transferência.
+
+## Escopo validado vs. limitações abertas
+
+| Recurso | Status | Observação |
+| --- | --- | --- |
+| Descoberta HID segura (`FF60:0061`, interface 2) | **Confirmado (Windows e Linux)** | Usa `hidraw` no Linux (`/dev/hidraw*`), sem abrir interfaces de digitação |
+| Leitura de UUID/variante (`0x82/0x01`) e firmware (`0x82/0x02`) | **Confirmado (Windows e Linux)** | ISO pt-BR `0x110000000064`, firmware `02 01` |
+| **RGB principal (`0x84/0x01` leitura e `0x04/0x01` escrita + readback)** | **Confirmado por HID (Windows e Linux)** | Testado brilho `15→14→15`, velocidade `1→2→1`, efeitos `0` (Desligado), `1` (Luz fixa), `2` (Respiração), cor fixa `#FF0000` e restauração exata `02 07 00 00 00 0F 01`. Nem todos os 19 efeitos foram testados individualmente; confirmação visual dos LEDs e persistência após reconexão física ficam para verificação presencial |
+| Perfis a bordo (`0x90/0x00` leitura e `0x10/0x00` troca) | **Confirmado por HID (Linux)** | Leitura e troca entre Perfil 1 (`Fn+X` / `0`), Perfil 2 (`Fn+C` / `1`) e Perfil 3 (`Fn+V` / `2`) confirmadas com readback (CLI `m68he profile`, `m68he profile-set` e seletor na GUI) |
+| Modo personalizado por tecla (`ID 19` / `0x86/0x00` / `0x06/0x00`) | **Confirmado com persistência em flash nos Perfis 2 e 3 (`Fn+C` / `Fn+V`)** | Gravação de 1 tecla e lote de 3 teclas + persistência após alternar efeito `1→19` e troca de perfil `1→0→1` confirmadas no hardware. No Perfil 1 (`Fn+X`), o firmware `02 01` mantém somente leitura; a GUI avisa automaticamente com botão de 1 clique para trocar para o Perfil 2 (`Fn+C`) e exibe cor pretendida vs. confirmada separadamente |
+| Mural (imagem/GIF/vídeo/tela/fluido via `0x08/0x01`, `0x08/0x02`) | **Prévia + transporte RAM validados (observação física pendente)** | Estratégia oficial `wired-fallback` selecionada via `0x82/0x0F`; transmissão `0x08/0x01` (4 quadrantes em 2 pacotes) e `0x08/0x02` (uniforme em 1 pacote) + restauração exata de `MainRgb` confirmadas no transporte Linux; confirmação visual presencial dos LEDs pendente pelo usuário |
+| Remapeamento básico e camadas (`0x83/p`, `0x03/p`, `0x11/p`) | **Confirmado por HID (Windows e Linux)** | Leitura 69 teclas × camadas (`Normal=0`, `Fn1=1`, `Fn2=2`) + escrita reversível com readback e isolamento entre camadas (`Esc` em Win Fn2 `0x02`: `00000029 → 0000002A → 00000029`), preservando códigos especiais (`0x07`, `0x09`, `0x11`) integralmente em 32 bits. `0x11/p` só executa com backup JSON automático e confirmação explícita |
+| Leitura de acionamento (`0x93`) e Rapid Trigger (`0x99`) | **Confirmado (Windows e Linux)** | Leitura das 69 teclas confirmada no Linux |
+| Escrita com readback de acionamento (`0x13`) e RT (`0x19`) | **Parcialmente confirmado (Windows e Linux)** | Verificado com os valores atuais na tecla Esc; valores alterados, RT ativado e persistência após reconexão ainda exigem teste dedicado |
+| Serviço de brilho novo (`0x84/0x04`) | **Eco sem dados (não usado)** | Retorna eco vazio neste firmware; `0x04/0x04` nunca é enviado |
+| Chaves avançadas (MPT/SOCD/DKS/MT), macros a bordo, zona morta, eixo/calibração | **Bloqueado (protocolo pendente)** | Sem controles falsamente ativos |
+| Atualização de firmware | **Fora de escopo** | O aplicativo não realiza gravação de firmware por segurança |
+
+Detalhes técnicos completos e matriz RGB estão em [`docs/protocol-research.md`](docs/protocol-research.md).
+
+## Executar a partir do código
+
+Requer Python 3.10+.
+
+### Linux
+
+```bash
+python3 -m venv .venv
+.venv/bin/python -m pip install .
+.venv/bin/m68he-gui
+
+# Ou em modo dev com auto-reload direto de src/m68he:
+.venv/bin/python scripts/dev.py
+```
+
+Em distribuições Debian/Ubuntu sem `python3-venv` (`ensurepip`), o script `scripts/build_linux.sh` faz fallback automático para `python3 -m venv --without-pip` + `python3 -m pip --python`.
+
+Para permitir acesso ao `/dev/hidraw*` sem `sudo`, instale a regra [`packaging/70-m68he.rules`](packaging/70-m68he.rules) (já incluída no pacote `.deb`):
+
+```bash
+sudo cp packaging/70-m68he.rules /etc/udev/rules.d/
+sudo udevadm control --reload-rules
+sudo udevadm trigger --subsystem-match=hidraw
+```
+
+### Windows
+
+```powershell
+py -m venv .venv
+.\.venv\Scripts\python.exe -m pip install .
+.\.venv\Scripts\m68he-gui.exe
+```
+
+## Diagnóstico via CLI
+
+```bash
+m68he list
+m68he model
+m68he firmware
+m68he rgb
+m68he brightness
+m68he rgb-set --effect 1 --color FF0000 --brightness 14
+m68he rgb-set --effect 2 --random-color --brightness 15 --speed 1
+m68he travel
+m68he rapid
+m68he monitor --seconds 10
+```
+
+O monitor gráfico exibe apenas o tráfego HID **do próprio processo** (não intercepta o FURYCUBE HUB). Feche o FURYCUBE HUB antes de abrir o M68 HE Control para evitar disputa pela interface HID.
+
+## Instaladores e empacotamento
+
+Cada plataforma deve ser empacotada em seu próprio sistema operacional.
+
+### Linux (`.deb`) — compilado e testado
+
+```bash
+bash scripts/build_linux.sh
+```
+
+Gera [`dist/m68he-control_0.9.0_amd64.deb`](dist/m68he-control_0.9.0_amd64.deb) contendo:
+- Aplicativo autocontido em `/opt/m68he-control/M68HE-Control` e comando `/usr/bin/m68he-control`
+- Regra udev `/lib/udev/rules.d/70-m68he.rules` com recarga automática em `postinst`/`postrm`
+- Entrada de menu `/usr/share/applications/m68he-control.desktop` (validada com `desktop-file-validate`)
+- Ícones próprios em `/usr/share/icons/hicolor/256x256/apps/m68he-control.png` e `scalable/apps/m68he-control.svg`
+
+Para instalar no Debian/Ubuntu:
+
+```bash
+sudo apt install ./dist/m68he-control_0.9.0_amd64.deb
+```
+
+### Windows (Inno Setup)
+
+Compile diretamente no Windows com:
+
+```powershell
+.\scripts\build_windows.ps1
+```
+
+Gera `dist/M68HE-Control` e `dist/M68HE-Control-Setup.exe` (v0.9.0, **sem assinatura digital** — assinatura de código é requisito antes de distribuição pública; build do instalador `.exe` deve ser executado e testado em máquina Windows).
+
+## Testes automatizados
+
+```bash
+# Linux
+.venv/bin/python -m unittest discover -s tests -v
+
+# Windows
+.\.venv\Scripts\python.exe -m unittest discover -s tests -v
+```

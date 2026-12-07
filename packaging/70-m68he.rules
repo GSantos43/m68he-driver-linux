@@ -1,0 +1,2 @@
+# FURYCUBE M68 HE configuration HID collection (372E:10A3)
+KERNEL=="hidraw*", SUBSYSTEM=="hidraw", ATTRS{idVendor}=="372e", ATTRS{idProduct}=="10a3", MODE="0660", GROUP="plugdev", TAG+="uaccess"

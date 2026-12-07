@@ -1,0 +1,22 @@
+[build-system]
+requires = ["setuptools>=69"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "m68he-control"
+version = "0.9.0"
+description = "Cross-platform HID diagnostic and configuration tool for FURYCUBE M68 HE"
+readme = "README.md"
+requires-python = ">=3.10"
+dependencies = ["hidapi>=0.14,<1", "PySide6-Essentials>=6.8,<7", "Pillow>=10,<14"]
+
+[project.scripts]
+m68he = "m68he.cli:main"
+m68he-gui = "m68he.qt_gui:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.setuptools.package-data]
+m68he = ["*.json", "*.qss", "assets/*"]
+

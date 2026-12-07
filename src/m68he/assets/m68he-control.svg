@@ -1,0 +1,20 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" fill="none">
+  <defs>
+    <linearGradient id="tileBg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0%" stop-color="#1A1A1A"/>
+      <stop offset="55%" stop-color="#0F0F0F"/>
+      <stop offset="100%" stop-color="#050505"/>
+    </linearGradient>
+    <linearGradient id="tileStroke" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0%" stop-color="#3A3A3A"/>
+      <stop offset="100%" stop-color="#1E1E1E"/>
+    </linearGradient>
+  </defs>
+  <!-- Rounded monochrome squircle tile -->
+  <rect x="12" y="12" width="232" height="232" rx="54" fill="url(#tileBg)" stroke="url(#tileStroke)" stroke-width="3"/>
+  <!-- Exact Figma M68 Control split-geometric M monogram -->
+  <g transform="translate(60, 63.5) scale(0.89473684)">
+    <path d="M5 0H28C30 0 31.6667 1 33 3L72 58C72.6667 59.3333 73 60.6667 73 62V108C73 110.667 72 110.667 70 108L34 59V139C34 142.333 32.3333 144 29 144H5C1.66667 144 0 142.333 0 139V5C0 1.66667 1.66667 0 5 0Z" fill="#FAFAFA"/>
+    <path d="M147 0H124C122 0 120.333 1 119 3L80 58C79.3333 59.3333 79 60.6667 79 62V108C79 110.667 80 110.667 82 108L118 59V139C118 142.333 119.667 144 123 144H147C150.333 144 152 142.333 152 139V5C152 1.66667 150.333 0 147 0Z" fill="#FAFAFA"/>
+  </g>
+</svg>

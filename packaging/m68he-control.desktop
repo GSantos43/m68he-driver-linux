@@ -1,0 +1,12 @@
+[Desktop Entry]
+Version=1.0
+Type=Application
+Name=M68 HE Control
+GenericName=Configurador de teclado Hall Effect
+Comment=Configurar e diagnosticar o teclado FURYCUBE M68 HE (372E:10A3)
+Exec=/usr/bin/m68he-control
+Icon=m68he-control
+Terminal=false
+Categories=Settings;HardwareSettings;
+Keywords=keyboard;hid;hall-effect;m68he;rapid-trigger;
+StartupWMClass=M68HE-Control
