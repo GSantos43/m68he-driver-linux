@@ -238,3 +238,61 @@ class DependencyPreparation(QObject):
                     self.process.kill()
                 self.process.waitForFinished(1000)
         self._close_log()
+
+
+class LogoSplash(QWidget):
+    """Small black logo tile, full-window black card, then content."""
+    finished = Signal()
+
+    def __init__(self, size):
+        super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.SplashScreen)
+        from importlib import resources
+        from PySide6.QtCore import QVariantAnimation, QEasingCurve, QSequentialAnimationGroup, QPauseAnimation
+        from PySide6.QtSvg import QSvgRenderer
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground)
+        self.resize(size)
+        self._intro = 0.0
+        self._expansion = 0.0
+        self._logo_opacity = 1.0
+        logo = resources.files('m68he').joinpath('assets/m68-logo-mark.svg').read_bytes()
+        self._renderer = QSvgRenderer(logo.replace(b'fill="black"', b'fill="white"'), self)
+        self._sequence = QSequentialAnimationGroup(self)
+        def animate(attribute, start, end, duration):
+            animation = QVariantAnimation(self._sequence)
+            animation.setStartValue(start)
+            animation.setEndValue(end)
+            animation.setDuration(duration)
+            animation.setEasingCurve(QEasingCurve.Type.InOutCubic)
+            def update(value):
+                setattr(self, attribute, float(value))
+                self.update()
+            animation.valueChanged.connect(update)
+            self._sequence.addAnimation(animation)
+        animate('_intro', 0.0, 1.0, 220)
+        self._sequence.addAnimation(QPauseAnimation(250))
+        animate('_expansion', 0.0, 1.0, 550)
+        animate('_logo_opacity', 1.0, 0.0, 220)
+        self._sequence.addAnimation(QPauseAnimation(100))
+        self._sequence.finished.connect(self.finished.emit)
+
+    def showEvent(self, event):
+        super().showEvent(event)
+        self.move(self.screen().availableGeometry().center() - self.rect().center())
+        if self._sequence.state() != self._sequence.State.Running:
+            self._sequence.start()
+
+    def paintEvent(self, event):
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QColor, QPainter
+        painter = QPainter(self)
+        painter.setRenderHint(QPainter.RenderHint.Antialiasing)
+        painter.setPen(Qt.PenStyle.NoPen)
+        width = 120 + (self.width() - 120) * self._expansion
+        height = 120 + (self.height() - 120) * self._expansion
+        card = QRectF((self.width() - width) / 2, (self.height() - height) / 2, width, height)
+        painter.setOpacity(self._intro)
+        # Match the Wave Mesh base color for a seamless handoff.
+        painter.setBrush(QColor('#06070a'))
+        painter.drawRoundedRect(card, 18, 18)
+        painter.setOpacity(self._intro * self._logo_opacity)
+        self._renderer.render(painter, QRectF((self.width() - 72) / 2, (self.height() - 72) / 2, 72, 72))

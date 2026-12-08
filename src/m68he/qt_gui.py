@@ -8584,7 +8584,41 @@ def main(argv: list[str] | None = None) -> None:
         window.begin_dependency_preparation(known.prepare_dependencies, route=known.page, connect=known.connect)
     elif known.page and known.page in window.pages:
         window._enter_workbench(known.page, animate=False)
-    window.show()
+    from .startup import LogoSplash
+    splash = LogoSplash(window.size())
+    # Keep the opaque card in place while Qt and WebEngine paint underneath.
+    # Only reveal the application after its first frames are ready.
+    from PySide6.QtCore import QPropertyAnimation, QEasingCurve
+    reveal = QPropertyAnimation(splash, b"windowOpacity", splash)
+    reveal.setDuration(650)
+    reveal.setStartValue(1.0)
+    reveal.setEndValue(0.0)
+    reveal.setEasingCurve(QEasingCurve.Type.InOutCubic)
+    reveal.finished.connect(splash.close)
+    ready_timer = QTimer(splash)
+    ready_timer.setSingleShot(True)
+    def fade_content():
+        if reveal.state() == reveal.State.Running or splash.windowOpacity() < 1.0:
+            return
+        ready_timer.stop()
+        reveal.start()
+    ready_timer.timeout.connect(fade_content)
+    def wait_for_scene():
+        view = window._welcome_web
+        if view is not None:
+            view.loadFinished.connect(lambda _ok: QTimer.singleShot(180, fade_content))
+            ready_timer.start(2500)
+        else:
+            QTimer.singleShot(180, fade_content)
+    def reveal_window():
+        window.move(splash.pos())
+        window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+        window.show()
+        splash.raise_()
+        QTimer.singleShot(0, wait_for_scene)
+    reveal.finished.connect(lambda: window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, False))
+    splash.finished.connect(reveal_window)
+    splash.show()
     if known.connect and not known.prepare_dependencies:
         QTimer.singleShot(120, window.toggle_connection)
     raise SystemExit(app.exec())
