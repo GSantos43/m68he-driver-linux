@@ -16,12 +16,6 @@ python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))' || {
   exit 1
 }
 
-# The loader uses only Python's standard library and the system dialog, so it
-# can show progress even when PySide6 has not been downloaded yet.
-if [[ "${M68HE_LOADING_ACTIVE:-}" != 1 ]]; then
-  exec python3 scripts/startup.py "$@"
-fi
-
 if [[ ! -x .venv/bin/python ]]; then
   echo '[M68 HE] Preparando a primeira inicialização...'
   if ! python3 -m venv .venv; then
@@ -40,11 +34,11 @@ if ! .venv/bin/python -m pip --version >/dev/null 2>&1; then
 fi
 
 echo '[M68 HE] Verificando bibliotecas do aplicativo...'
-signature="$(.venv/bin/python -c 'import hashlib; print("editable-v1:" + hashlib.sha256(open("pyproject.toml", "rb").read()).hexdigest())')"
-if [[ ! -f .venv/.m68he-deps ]] || [[ "$(cat .venv/.m68he-deps)" != "$signature" ]]; then
+signature="$(.venv/bin/python -c 'import hashlib; print("core-v1:" + hashlib.sha256(open("pyproject.toml", "rb").read()).hexdigest())')"
+if [[ ! -f .venv/.m68he-core-deps ]] || [[ "$(cat .venv/.m68he-core-deps)" != "$signature" ]]; then
   echo '[M68 HE] Baixando e instalando bibliotecas...'
-  .venv/bin/python -m pip install -e '.[web]'
-  printf '%s\n' "$signature" > .venv/.m68he-deps
+  .venv/bin/python -m pip install -e .
+  printf '%s\n' "$signature" > .venv/.m68he-core-deps
 fi
 
 # Qt's X11 plugin needs libxcb-cursor. Debian/Ubuntu can supply it without
@@ -85,12 +79,12 @@ if [[ -f "$qt_plugin" ]] && ldd "$qt_plugin" | grep -q 'not found'; then
 fi
 
 echo '[M68 HE] Concluindo verificação das bibliotecas...'
-.venv/bin/python -c 'from PySide6 import QtWidgets, QtWebEngineWidgets; from PIL import Image; import m68he.transport'
+.venv/bin/python -c 'from PySide6 import QtWidgets; from PIL import Image; import m68he.transport'
 
 if [[ "${1:-}" == "--dev" ]]; then
   shift
   echo '[M68 HE] Iniciando modo de desenvolvimento...'
-  exec .venv/bin/python scripts/dev.py "$@"
+  exec .venv/bin/python scripts/dev.py --prepare-dependencies "$PWD" "$@"
 fi
 echo '[M68 HE] Iniciando...'
-exec .venv/bin/m68he-gui "$@"
+exec .venv/bin/m68he-gui --prepare-dependencies "$PWD" "$@"

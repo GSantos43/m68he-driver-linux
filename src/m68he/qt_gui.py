@@ -3555,6 +3555,9 @@ class MainWindow(QMainWindow):
 
     def __init__(self, initial_theme_id: str | None = None) -> None:
         super().__init__()
+        self._startup_pending = False
+        self._startup_screen = None
+        self._preparation = None
         self.setWindowFlags(
             Qt.WindowType.Window
             | Qt.WindowType.FramelessWindowHint
@@ -4500,11 +4503,50 @@ class MainWindow(QMainWindow):
         self._profiles_page()
         self._monitor_page()
 
+    def begin_dependency_preparation(self, project_root, *, route=None, connect=False, preparation=None) -> None:
+        from pathlib import Path
+        from .startup import DependencyPreparation, StartupPage
+        self._startup_pending = True
+        self._startup_route = route
+        self._startup_connect = connect
+        self._startup_screen = StartupPage(self._root_mode_stack)
+        self._root_mode_stack.addWidget(self._startup_screen)
+        self._root_mode_stack.transition_to(self._startup_screen, animate=False)
+        self.titlebar.set_navigation_visible(False)
+        self.statusBar().hide()
+        self.scan_timer.stop()
+        self._web_pointer_timer.stop()
+        self._preparation = preparation or DependencyPreparation(Path(project_root), self)
+        self._preparation.message_changed.connect(self._startup_screen.message.setText)
+        self._preparation.completed.connect(self._finish_dependency_preparation)
+        self._preparation.failed.connect(
+            lambda message: self._startup_screen.show_error(message, self._preparation.log_path)
+        )
+        self._startup_screen.retry_requested.connect(self._retry_dependency_preparation)
+        QTimer.singleShot(0, lambda: self._preparation.start() if self._startup_pending else None)
+
+    def _retry_dependency_preparation(self) -> None:
+        self._startup_screen.begin()
+        self._preparation.start()
+
+    def _finish_dependency_preparation(self) -> None:
+        self._startup_pending = False
+        self.scan_timer.start()
+        self._show_boot_screen(animate=True)
+        self._welcome_restore_scheduled = True
+        QTimer.singleShot(0, self._restore_welcome_web)
+        if self._startup_route in self.pages:
+            self._enter_workbench(self._startup_route, animate=False)
+        if self._startup_connect:
+            QTimer.singleShot(120, self.toggle_connection)
+
     # ── Full-window boot screen with lightweight monochrome background ──
     def _is_boot_active(self) -> bool:
         return hasattr(self, "_root_mode_stack") and self._root_mode_stack.currentWidget() is self._boot_screen
 
     def _show_boot_screen(self, *, animate: bool = True) -> None:
+        if self._startup_pending:
+            return
         if hasattr(self, "_root_mode_stack"):
             self._reset_boot_dive()
             self._root_mode_stack.transition_to(self._boot_screen, direction=-1, animate=animate)
@@ -4516,6 +4558,8 @@ class MainWindow(QMainWindow):
                     self._web_pointer_timer.start()
 
     def _enter_workbench(self, route: str | None = None, *, connect_if_available: bool = False, animate: bool = True) -> None:
+        if self._startup_pending:
+            return
         if hasattr(self, '_boot_dive_animation') and self._boot_dive_animation.state() == QVariantAnimation.State.Running:
             self._boot_dive_animation.stop()
         if hasattr(self, "_root_mode_stack"):
@@ -8046,11 +8090,13 @@ class MainWindow(QMainWindow):
     # ── Priority 3: Mural Real-Time Streaming & Media Controller ──
     def showEvent(self, event) -> None:
         super().showEvent(event)
-        if not self._welcome_restore_scheduled:
+        if not self._startup_pending and not self._welcome_restore_scheduled:
             self._welcome_restore_scheduled = True
             QTimer.singleShot(0, self._restore_welcome_web)
 
     def _restore_welcome_web(self) -> None:
+        if self._startup_pending:
+            return
         from .web_background import read_welcome_scene
         scene = read_welcome_scene()
         if scene is None:
@@ -8457,6 +8503,9 @@ class MainWindow(QMainWindow):
         self.welcome_fluid.set_enabled(nxt)
 
     def closeEvent(self, event) -> None:
+        self._startup_pending = False
+        if self._preparation is not None:
+            self._preparation.cancel()
         self.scan_timer.stop()
         self._web_pointer_timer.stop()
         self._mural_timer.stop()
@@ -8478,6 +8527,7 @@ def main(argv: list[str] | None = None) -> None:
     parser.add_argument("--connect", action="store_true")
     parser.add_argument("--page", default=None)
     parser.add_argument("--theme", default=None)
+    parser.add_argument("--prepare-dependencies", metavar="PROJECT_ROOT", default=None)
     known, qt_args = parser.parse_known_args(sys.argv[1:] if argv is None else argv)
 
     app = QApplication([sys.argv[0], *qt_args])
@@ -8488,10 +8538,12 @@ def main(argv: list[str] | None = None) -> None:
         app.setWindowIcon(icon)
 
     window = MainWindow(initial_theme_id=known.theme)
-    if known.page and known.page in window.pages:
+    if known.prepare_dependencies:
+        window.begin_dependency_preparation(known.prepare_dependencies, route=known.page, connect=known.connect)
+    elif known.page and known.page in window.pages:
         window._enter_workbench(known.page, animate=False)
     window.show()
-    if known.connect:
+    if known.connect and not known.prepare_dependencies:
         QTimer.singleShot(120, window.toggle_connection)
     raise SystemExit(app.exec())
 

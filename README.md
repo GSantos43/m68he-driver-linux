@@ -73,18 +73,22 @@ Após baixar o repositório, abra um terminal na pasta e execute:
 ./iniciar.sh
 ```
 
-Uma janela de carregamento acompanha a preparação. A tela inicial abre somente
-após todas as dependências serem instaladas e verificadas. A janela usa o Zenity,
-já disponível em muitas instalações Linux; quando ele não estiver disponível,
-o progresso aparece no terminal. Falhas encerram a preparação e ficam registradas
-em `~/.cache/m68he-control/startup.log` (ou em `$XDG_CACHE_HOME`).
+O carregamento aparece dentro da própria janela do aplicativo, com o mesmo
+cabeçalho da tela inicial. Os recursos visuais são baixados e verificados sem
+travar a interface. Ao concluir, a mesma janela muda para a tela inicial. Se a
+preparação falhar, a tela oferece **Tentar novamente**. Fechar a janela interrompe
+a preparação.
 
-Na primeira execução, o inicializador cria um ambiente Python local, instala as
-bibliotecas do aplicativo (incluindo suporte a fundos web) e, em Debian/Ubuntu,
-baixa `libxcb-cursor0` para a pasta local se ela estiver ausente. Essa etapa
-precisa de internet; não instala pacotes no sistema nem requer `sudo`. É
-necessário Python 3.10+. O pip é preparado automaticamente quando estiver ausente.
-Outras bibliotecas gráficas podem ser necessárias conforme a distribuição.
+Em uma instalação zerada, o Python e a base gráfica precisam estar disponíveis
+antes de qualquer janela poder abrir. O inicializador prepara essa base no
+terminal (incluindo pip e `libxcb-cursor0` local no Debian/Ubuntu, se necessário).
+Depois disso, os demais recursos são preparados na tela do aplicativo. A primeira
+execução precisa de internet e Python 3.10+. O aplicativo não instala pacotes
+no sistema nem requer `sudo` para baixar suas bibliotecas. Outras bibliotecas
+gráficas podem ser necessárias conforme a distribuição.
+
+Detalhes da preparação dentro do aplicativo ficam em
+`~/.cache/m68he-control/startup.log` (ou em `$XDG_CACHE_HOME`).
 
 Para desenvolvimento, após executar o inicializador ao menos uma vez:
 
