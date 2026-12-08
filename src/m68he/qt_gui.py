@@ -3556,6 +3556,7 @@ class MainWindow(QMainWindow):
     def __init__(self, initial_theme_id: str | None = None) -> None:
         super().__init__()
         self._startup_pending = False
+        self._input_filter_installed = False
         self._startup_screen = None
         self._preparation = None
         self.setWindowFlags(
@@ -4321,8 +4322,35 @@ class MainWindow(QMainWindow):
             edges |= Qt.Edge.BottomEdge
         return edges
 
+    def _filter_widget_subtree(self, widget: QWidget, enabled: bool) -> None:
+        # Never traverse Chromium's private objects. A Python application-wide
+        # filter makes Shiboken wrap those objects and can crash inside QtWebEngine.
+        if widget.inherits("QWebEngineView"):
+            return
+        if enabled:
+            widget.installEventFilter(self)
+        else:
+            widget.removeEventFilter(self)
+        for child in widget.findChildren(QWidget, options=Qt.FindChildOption.FindDirectChildrenOnly):
+            self._filter_widget_subtree(child, enabled)
+
+    def _set_input_filters(self, enabled: bool) -> None:
+        self._input_filter_installed = enabled
+        if enabled:
+            self.installEventFilter(self)
+        else:
+            self.removeEventFilter(self)
+        self._filter_widget_subtree(self.titlebar, enabled)
+        self._filter_widget_subtree(self._workbench_shell, enabled)
+
     def eventFilter(self, watched: QObject, event: QEvent) -> bool:
         etype = event.type()
+        if (etype == QEvent.Type.ChildPolished and self._input_filter_installed
+                and isinstance(watched, QWidget)
+                and (watched is self._workbench_shell or self._workbench_shell.isAncestorOf(watched))):
+            child = event.child()
+            if isinstance(child, QWidget):
+                self._filter_widget_subtree(child, True)
 
         if etype == QEvent.Type.WindowDeactivate and watched is self:
             if hasattr(self, "keyboard"):
@@ -4336,20 +4364,23 @@ class MainWindow(QMainWindow):
                 and watched.window() is self
             ):
                 focus_w = QApplication.focusWidget()
-                editing_input = isinstance(focus_w, (QSpinBox, QDoubleSpinBox, QLineEdit))
-                if not editing_input:
-                    key_id = map_key_event_to_id(event)
-                    if etype == QEvent.Type.KeyPress and self._keymap_test_active and hasattr(self, "basic_test_output"):
+                editing_input = (
+                    isinstance(focus_w, (QSpinBox, QDoubleSpinBox))
+                    or isinstance(focus_w, (QLineEdit, QPlainTextEdit)) and not focus_w.isReadOnly()
+                )
+                key_id = map_key_event_to_id(event)
+                if etype == QEvent.Type.KeyRelease:
+                    if key_id is not None:
+                        self.keyboard.release_physical_key(key_id)
+                elif not editing_input:
+                    if self._keymap_test_active and hasattr(self, "basic_test_output"):
                         qt_text = event.text().strip() or QKeySequence(event.key()).toString()
                         self.basic_test_output.setText(
                             f"Tecla física detectada: {qt_text or f'Qt 0x{event.key():X}'} "
                             f"(ID mapa={key_id if key_id is not None else '—'})"
                         )
-                    if hasattr(self, "keyboard") and self.keyboard.isVisible() and key_id is not None:
-                        if etype == QEvent.Type.KeyPress:
-                            self.keyboard.press_physical_key(key_id)
-                        else:
-                            self.keyboard.release_physical_key(key_id)
+                    if self.keyboard.isVisible() and key_id is not None:
+                        self.keyboard.press_physical_key(key_id)
 
         if (
             etype in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress)
@@ -8090,6 +8121,8 @@ class MainWindow(QMainWindow):
     # ── Priority 3: Mural Real-Time Streaming & Media Controller ──
     def showEvent(self, event) -> None:
         super().showEvent(event)
+        if not self._input_filter_installed:
+            self._set_input_filters(True)
         if not self._startup_pending and not self._welcome_restore_scheduled:
             self._welcome_restore_scheduled = True
             QTimer.singleShot(0, self._restore_welcome_web)
@@ -8147,6 +8180,7 @@ class MainWindow(QMainWindow):
                 self._welcome_web.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
                 self.welcome_background.addWidget(self._welcome_web)
                 self._welcome_web.loadFinished.connect(self._welcome_web_loaded)
+                self._welcome_web.page().renderProcessTerminated.connect(self._welcome_renderer_terminated)
             load_scene(self._welcome_web, kind, value, base)
         elif target == 'mural':
             self._web_last_frame = None
@@ -8170,6 +8204,11 @@ class MainWindow(QMainWindow):
         else:
             self.welcome_background.setCurrentWidget(self.welcome_fluid)
             QMessageBox.warning(self, 'Fundo web', 'Não foi possível carregar o fundo. O fundo padrão foi restaurado.')
+
+    def _welcome_renderer_terminated(self, status: object, exit_code: int) -> None:
+        self._web_pointer_timer.stop()
+        self.welcome_background.setCurrentWidget(self.welcome_fluid)
+        print(f"Fundo web interrompido ({status}, código {exit_code}); usando fundo nativo.", file=sys.stderr)
 
     def _set_wave_card_hover(self, hovered: bool) -> None:
         if self._welcome_web is not None:
@@ -8503,6 +8542,9 @@ class MainWindow(QMainWindow):
         self.welcome_fluid.set_enabled(nxt)
 
     def closeEvent(self, event) -> None:
+        if self._input_filter_installed:
+            self._set_input_filters(False)
+        self.keyboard.release_all_physical_keys()
         self._startup_pending = False
         if self._preparation is not None:
             self._preparation.cancel()

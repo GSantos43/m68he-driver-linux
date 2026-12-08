@@ -13,6 +13,7 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from PySide6.QtCore import QUrl, Signal
+from PySide6.QtGui import QColor
 from PySide6.QtWidgets import (QComboBox, QDialog, QFileDialog, QHBoxLayout, QLabel,
                                QMessageBox, QPlainTextEdit, QPushButton, QSpinBox, QVBoxLayout)
 
@@ -83,6 +84,8 @@ def create_view(parent=None):
 
     view = QWebEngineView(parent)
     view.setPage(ScenePage(view))
+    view.page().setBackgroundColor(QColor("#06070a"))
+    view.setStyleSheet("background: #06070a;")
     view.settings().setAttribute(QWebEngineSettings.WebAttribute.LocalContentCanAccessRemoteUrls, True)
     return view
 

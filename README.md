@@ -135,11 +135,15 @@ Cada plataforma deve ser empacotada em seu próprio sistema operacional.
 
 ### Linux (`.deb`) — compilado e testado
 
+Baixe o [instalador 0.9.1 nos Releases](https://github.com/GSantos43/m68he-driver-linux/releases/tag/v0.9.1). Os instaladores são distribuídos nos Releases; a pasta `dist/` contém apenas os artefatos gerados localmente.
+
+Para gerar o pacote a partir do código:
+
 ```bash
 bash scripts/build_linux.sh
 ```
 
-Gera [`dist/m68he-control_0.9.0_amd64.deb`](dist/m68he-control_0.9.0_amd64.deb) contendo:
+Gera `dist/m68he-control_0.9.1_amd64.deb` contendo:
 - Aplicativo autocontido em `/opt/m68he-control/M68HE-Control` e comando `/usr/bin/m68he-control`
 - Regra udev `/lib/udev/rules.d/70-m68he.rules` com recarga automática em `postinst`/`postrm`
 - Entrada de menu `/usr/share/applications/m68he-control.desktop` (validada com `desktop-file-validate`)
@@ -148,7 +152,7 @@ Gera [`dist/m68he-control_0.9.0_amd64.deb`](dist/m68he-control_0.9.0_amd64.deb) 
 Para instalar no Debian/Ubuntu:
 
 ```bash
-sudo apt install ./dist/m68he-control_0.9.0_amd64.deb
+sudo apt install ./dist/m68he-control_0.9.1_amd64.deb
 ```
 
 ### Windows (Inno Setup)

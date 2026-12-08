@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="0.9.0"
+VERSION="0.9.1"
 
 if [[ ! -x .venv/bin/python ]]; then
   if ! python3 -m venv .venv 2>/dev/null; then
