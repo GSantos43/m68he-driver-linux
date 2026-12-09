@@ -79,6 +79,7 @@ class FluidBackgroundWidget(QWidget):
     def is_fluid_enabled(self) -> bool:
         return self._enabled
 
+
     def is_reduced_motion(self) -> bool:
         return self._reduced_motion
 

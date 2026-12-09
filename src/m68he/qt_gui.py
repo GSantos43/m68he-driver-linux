@@ -14,6 +14,7 @@ import time
 
 from PySide6.QtCore import (
     QEasingCurve, QEvent, QMetaObject, QObject, QPoint, QPointF, QRect, QRectF,
+    QParallelAnimationGroup, QPauseAnimation, QPropertyAnimation, QSequentialAnimationGroup,
     QSize, Qt, QThread, QTimer, QVariantAnimation, Signal, Slot,
 )
 from PySide6.QtGui import (
@@ -4623,10 +4624,23 @@ class MainWindow(QMainWindow):
         if not self._is_boot_active():
             return
         self._enter_workbench(connect_if_available=True, animate=False)
+        # The welcome card is an intentional entry action.  Keep its window in
+        # the foreground when Chromium hands focus back during the transition.
+        QTimer.singleShot(0, self._restore_window_focus)
         self._workbench_assembly.begin(
             self._workbench_shell, self.sidebar, self.stage, self.stack, self._theme.canvas_bg
         )
         self._workbench_assembly_animation.start()
+
+    def _restore_window_focus(self) -> None:
+        """Return focus to this top-level window after an intentional transition."""
+        if not self.isVisible() or self.isMinimized():
+            return
+        self.raise_()
+        self.activateWindow()
+        handle = self.windowHandle()
+        if handle is not None:
+            handle.requestActivate()
 
     def _reset_boot_dive(self) -> None:
         self._boot_dive_animation.stop()
@@ -4652,6 +4666,7 @@ class MainWindow(QMainWindow):
         self.welcome_fluid.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Expanding)
         self.welcome_background.addWidget(self.welcome_fluid)
         self._welcome_web = None
+        self._welcome_web_ready = False
         self._web_dialog = None
         self._web_last_frame = None
         self._web_last_capture = 0.0
@@ -5576,6 +5591,7 @@ class MainWindow(QMainWindow):
         subtitle.setWordWrap(True)
         subtitle.setProperty("role", "muted")
         box.addWidget(subtitle)
+
 
         cards_grid = QGridLayout()
         cards_grid.setSpacing(16)
@@ -8128,25 +8144,24 @@ class MainWindow(QMainWindow):
             QTimer.singleShot(0, self._restore_welcome_web)
 
     def _restore_welcome_web(self) -> None:
-        if self._startup_pending:
+        if self._startup_pending or QApplication.platformName().lower() in {"minimal", "offscreen"}:
             return
-        from .web_background import read_welcome_scene
-        scene = read_welcome_scene()
-        if scene is None:
-            return
+        from .web_background import default_welcome_scene, read_welcome_scene
+        scene = read_welcome_scene() or default_welcome_scene()
         try:
             self._apply_web_background('welcome', scene['kind'], scene['value'], scene.get('base', ''), persist=False)
         except (ImportError, ValueError):
             pass  # The original background remains available when WebEngine is missing.
 
     def _restore_default_background(self) -> None:
-        from .web_background import scene_config_path
+        from .web_background import default_welcome_scene, scene_config_path
         try:
             scene_config_path().unlink(missing_ok=True)
         except OSError as exc:
             QMessageBox.warning(self, 'Fundo web', f'Não foi possível salvar a preferência: {exc}')
             return
-        self.welcome_background.setCurrentWidget(self.welcome_fluid)
+        scene = default_welcome_scene()
+        self._apply_web_background('welcome', scene['kind'], scene['value'], scene['base'], persist=False)
 
     def _open_web_background(self) -> None:
         try:
@@ -8181,6 +8196,7 @@ class MainWindow(QMainWindow):
                 self.welcome_background.addWidget(self._welcome_web)
                 self._welcome_web.loadFinished.connect(self._welcome_web_loaded)
                 self._welcome_web.page().renderProcessTerminated.connect(self._welcome_renderer_terminated)
+            self._welcome_web_ready = False
             load_scene(self._welcome_web, kind, value, base)
         elif target == 'mural':
             self._web_last_frame = None
@@ -8194,6 +8210,7 @@ class MainWindow(QMainWindow):
 
     def _welcome_web_loaded(self, ok: bool) -> None:
         if ok:
+            self._welcome_web_ready = True
             self.welcome_background.setCurrentWidget(self._welcome_web)
             self._set_wave_card_hover(self.welcome_card.underMouse())
             self._web_pointer_position = None
@@ -8206,6 +8223,7 @@ class MainWindow(QMainWindow):
             QMessageBox.warning(self, 'Fundo web', 'Não foi possível carregar o fundo. O fundo padrão foi restaurado.')
 
     def _welcome_renderer_terminated(self, status: object, exit_code: int) -> None:
+        self._welcome_web_ready = False
         self._web_pointer_timer.stop()
         self.welcome_background.setCurrentWidget(self.welcome_fluid)
         print(f"Fundo web interrompido ({status}, código {exit_code}); usando fundo nativo.", file=sys.stderr)
@@ -8585,40 +8603,68 @@ def main(argv: list[str] | None = None) -> None:
     elif known.page and known.page in window.pages:
         window._enter_workbench(known.page, animate=False)
     from .startup import LogoSplash
-    splash = LogoSplash(window.size())
-    # Keep the opaque card in place while Qt and WebEngine paint underneath.
-    # Only reveal the application after its first frames are ready.
-    from PySide6.QtCore import QPropertyAnimation, QEasingCurve
-    reveal = QPropertyAnimation(splash, b"windowOpacity", splash)
-    reveal.setDuration(650)
-    reveal.setStartValue(1.0)
-    reveal.setEndValue(0.0)
-    reveal.setEasingCurve(QEasingCurve.Type.InOutCubic)
-    reveal.finished.connect(splash.close)
+    # The splash is a child overlay of the main window.  Keeping both stages
+    # in one native window prevents the window manager from exposing a second
+    # window/workspace between the splash and the welcome screen.
+    splash = LogoSplash(window.size(), parent=window)
+    wave_fade = QGraphicsOpacityEffect(window.welcome_background)
+    wave_fade.setOpacity(0.0)
+    window.welcome_background.setGraphicsEffect(wave_fade)
+    welcome_fade = QGraphicsOpacityEffect(window._welcome_grid)
+    welcome_fade.setOpacity(0.0)
+    window._welcome_grid.setGraphicsEffect(welcome_fade)
     ready_timer = QTimer(splash)
     ready_timer.setSingleShot(True)
     def fade_content():
-        if reveal.state() == reveal.State.Running or splash.windowOpacity() < 1.0:
+        if not splash.isVisible():
             return
         ready_timer.stop()
-        reveal.start()
+        splash_fade = QGraphicsOpacityEffect(splash)
+        splash_fade.setOpacity(1.0)
+        splash.setGraphicsEffect(splash_fade)
+        handoff = QSequentialAnimationGroup(splash)
+        out = QPropertyAnimation(splash_fade, b"opacity", handoff)
+        out.setDuration(1600)
+        out.setStartValue(1.0)
+        out.setEndValue(0.0)
+        out.setEasingCurve(QEasingCurve.Type.OutCubic)
+        pause = QPauseAnimation(120, handoff)
+        intro = QParallelAnimationGroup(handoff)
+        for effect in (wave_fade, welcome_fade):
+            into = QPropertyAnimation(effect, b"opacity", intro)
+            into.setDuration(650)
+            into.setStartValue(0.0)
+            into.setEndValue(1.0)
+            into.setEasingCurve(QEasingCurve.Type.OutCubic)
+            intro.addAnimation(into)
+        handoff.addAnimation(out)
+        handoff.addAnimation(pause)
+        handoff.addAnimation(intro)
+        def finish_handoff() -> None:
+            splash.hide()
+            splash.setGraphicsEffect(None)
+            window._restore_window_focus()
+        handoff.finished.connect(finish_handoff)
+        handoff.start()
     ready_timer.timeout.connect(fade_content)
     def wait_for_scene():
         view = window._welcome_web
         if view is not None:
+            if window._welcome_web_ready:
+                QTimer.singleShot(180, fade_content)
+                return
             view.loadFinished.connect(lambda _ok: QTimer.singleShot(180, fade_content))
-            ready_timer.start(2500)
+            # Qt WebEngine's cold start can take longer than a couple of
+            # seconds.  Keeping the splash until its first scene is painted
+            # avoids exposing the temporary native fallback background.
+            ready_timer.start(12000)
         else:
             QTimer.singleShot(180, fade_content)
-    def reveal_window():
-        window.move(splash.pos())
-        window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, True)
+    def show_window_with_splash():
         window.show()
-        splash.raise_()
-        QTimer.singleShot(0, wait_for_scene)
-    reveal.finished.connect(lambda: window.setAttribute(Qt.WidgetAttribute.WA_ShowWithoutActivating, False))
-    splash.finished.connect(reveal_window)
-    splash.show()
+        splash.show()
+    splash.finished.connect(wait_for_scene)
+    show_window_with_splash()
     if known.connect and not known.prepare_dependencies:
         QTimer.singleShot(120, window.toggle_connection)
     raise SystemExit(app.exec())

@@ -244,8 +244,11 @@ class LogoSplash(QWidget):
     """Small black logo tile, full-window black card, then content."""
     finished = Signal()
 
-    def __init__(self, size):
-        super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.SplashScreen)
+    def __init__(self, size, parent: QWidget | None = None):
+        if parent is None:
+            super().__init__(None, Qt.WindowType.FramelessWindowHint | Qt.WindowType.SplashScreen)
+        else:
+            super().__init__(parent)
         from importlib import resources
         from PySide6.QtCore import QVariantAnimation, QEasingCurve, QSequentialAnimationGroup, QPauseAnimation
         from PySide6.QtSvg import QSvgRenderer
@@ -271,13 +274,17 @@ class LogoSplash(QWidget):
         animate('_intro', 0.0, 1.0, 220)
         self._sequence.addAnimation(QPauseAnimation(250))
         animate('_expansion', 0.0, 1.0, 550)
-        animate('_logo_opacity', 1.0, 0.0, 220)
+        # Hold the mark until the welcome scene is actually ready.  The main
+        # window performs the final logo/content crossfade.
         self._sequence.addAnimation(QPauseAnimation(100))
         self._sequence.finished.connect(self.finished.emit)
 
     def showEvent(self, event):
         super().showEvent(event)
-        self.move(self.screen().availableGeometry().center() - self.rect().center())
+        if self.parentWidget() is None:
+            self.move(self.screen().availableGeometry().center() - self.rect().center())
+        else:
+            self.setGeometry(self.parentWidget().rect())
         if self._sequence.state() != self._sequence.State.Running:
             self._sequence.start()
 
@@ -287,6 +294,10 @@ class LogoSplash(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
+        # As a child overlay, stay opaque so the workbench cannot leak through
+        # before the welcome scene is ready.
+        if self.parentWidget() is not None:
+            painter.fillRect(self.rect(), QColor('#06070a'))
         width = 120 + (self.width() - 120) * self._expansion
         height = 120 + (self.height() - 120) * self._expansion
         card = QRectF((self.width() - width) / 2, (self.height() - height) / 2, width, height)
@@ -294,5 +305,10 @@ class LogoSplash(QWidget):
         # Match the Wave Mesh base color for a seamless handoff.
         painter.setBrush(QColor('#06070a'))
         painter.drawRoundedRect(card, 18, 18)
+        # Keep the initially small card legible without changing its surface
+        # color; the outline disappears naturally into the full-size scene.
+        painter.setPen(QColor(201, 214, 234, 28))
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(card.adjusted(.5, .5, -.5, -.5), 18, 18)
         painter.setOpacity(self._intro * self._logo_opacity)
         self._renderer.render(painter, QRectF((self.width() - 72) / 2, (self.height() - 72) / 2, 72, 72))

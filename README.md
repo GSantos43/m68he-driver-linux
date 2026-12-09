@@ -143,7 +143,7 @@ Para gerar o pacote a partir do código:
 bash scripts/build_linux.sh
 ```
 
-Gera `dist/m68he-control_0.9.1_amd64.deb` contendo:
+Gera `dist/m68he-control_0.9.2_amd64.deb` contendo:
 - Aplicativo autocontido em `/opt/m68he-control/M68HE-Control` e comando `/usr/bin/m68he-control`
 - Regra udev `/lib/udev/rules.d/70-m68he.rules` com recarga automática em `postinst`/`postrm`
 - Entrada de menu `/usr/share/applications/m68he-control.desktop` (validada com `desktop-file-validate`)
@@ -152,7 +152,7 @@ Gera `dist/m68he-control_0.9.1_amd64.deb` contendo:
 Para instalar no Debian/Ubuntu:
 
 ```bash
-sudo apt install ./dist/m68he-control_0.9.1_amd64.deb
+sudo apt install ./dist/m68he-control_0.9.2_amd64.deb
 ```
 
 ### Windows (Inno Setup)
@@ -177,11 +177,9 @@ Gera `dist/M68HE-Control` e `dist/M68HE-Control-Setup.exe` (v0.9.0, **sem assina
 
 ### Fundos web experimentais (HTML, JavaScript, Paper, Spline e Unicorn)
 
-Instale a dependência opcional no ambiente virtual:
-
-```bash
-.venv/bin/python -m pip install -e '.[web]'
-```
+O Wave Mesh da tela inicial usa Qt WebEngine. Essa dependência já é instalada
+automaticamente pelo projeto e é incluída no pacote `.deb` Linux; não é preciso
+instalar um extra separado.
 
 No menu **Exibir → Configurar fundo web / HTML** ou no Mural, abra o editor de fundo. Cole HTML ou JavaScript
 (módulo), escolha um arquivo local, informe uma URL HTTPS `.splinecode` ou o ID
@@ -189,7 +187,7 @@ publicado de uma cena Unicorn. O exemplo inicial usa Paper Shaders por CDN.
 Pré-visualize e selecione **Usar na tela inicial** ou **Usar no Mural**. A janela
 de prévia precisa permanecer aberta e visível enquanto alimenta o Mural; ao fechá-la,
 o Mural volta ao preset Aurora. A captura é configurável de 1 a 30 FPS (10 por padrão).
-O menu **Exibir → Restaurar fundo padrão** volta ao gradiente existente. Cenas web não são
+O menu **Exibir → Restaurar fundo padrão** volta ao Wave Mesh local. Cenas web não são
 salvas nos setups do Mural; mantenha o arquivo de origem para reutilização.
 Ao escolher **Usar na tela inicial**, a cena é salva nas preferências locais e
 restaurada nas próximas aberturas. Restaurar o fundo padrão remove essa preferência.

@@ -29,6 +29,8 @@ new ShaderMount(document.getElementById('background'), meshGradientFragmentShade
 }, undefined, 0.4, 0, 1, 921600);
 </script>'''
 
+DEFAULT_WELCOME_SCENE = {"kind": "wave", "value": "night", "base": ""}
+
 
 def scene_html(kind: str, value: str) -> str:
     """Wrap supported scene inputs in a full-viewport HTML document."""
@@ -134,6 +136,11 @@ def read_welcome_scene() -> dict | None:
         return data
     except (OSError, ValueError, TypeError):
         return None
+
+
+def default_welcome_scene() -> dict[str, str]:
+    """Return the bundled Wave Mesh scene used by a fresh installation."""
+    return dict(DEFAULT_WELCOME_SCENE)
 
 
 class WebBackgroundDialog(QDialog):

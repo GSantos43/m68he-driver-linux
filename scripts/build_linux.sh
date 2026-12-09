@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="0.9.1"
+VERSION="0.9.2"
 
 if [[ ! -x .venv/bin/python ]]; then
   if ! python3 -m venv .venv 2>/dev/null; then
@@ -12,7 +12,7 @@ if [[ ! -x .venv/bin/python ]]; then
   fi
 fi
 
-.venv/bin/python -m pip install --no-deps --no-build-isolation .
+.venv/bin/python -m pip install --no-build-isolation .
 .venv/bin/python -m PyInstaller \
   --noconfirm \
   --clean \
@@ -21,6 +21,10 @@ fi
   --collect-data m68he \
   --hidden-import hidraw \
   --hidden-import PIL.ImageSequence \
+  --hidden-import PySide6.QtWebEngineCore \
+  --hidden-import PySide6.QtWebEngineWidgets \
+  --collect-all PySide6.QtWebEngineCore \
+  --collect-all PySide6.QtWebEngineWidgets \
   --name M68HE-Control \
   launcher.py
 
