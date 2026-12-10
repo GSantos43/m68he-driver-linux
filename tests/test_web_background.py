@@ -5,7 +5,12 @@ from unittest.mock import patch
 
 from PIL import Image
 from m68he.mural import MediaFrameSource
-from m68he.web_background import scene_html, save_welcome_scene, read_welcome_scene
+from m68he.web_background import (
+    default_welcome_scene,
+    read_welcome_scene,
+    save_welcome_scene,
+    scene_html,
+)
 
 
 class WebBackgroundTests(unittest.TestCase):
@@ -41,6 +46,11 @@ class WebBackgroundTests(unittest.TestCase):
         self.assertNotIn('https://', document)
         with self.assertRaises(ValueError):
             scene_html('wave', 'unknown')
+
+    def test_wave_mesh_is_the_fresh_installation_default(self):
+        scene = default_welcome_scene()
+        self.assertEqual(scene, {'kind': 'wave', 'value': 'night', 'base': ''})
+        self.assertIn('pointerdown', scene_html(scene['kind'], scene['value']))
 
     @unittest.skipIf(os.name == 'nt', 'uses the XDG config directory')
     def test_welcome_scene_persists_in_user_config(self):
