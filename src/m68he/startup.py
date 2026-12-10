@@ -243,6 +243,7 @@ class DependencyPreparation(QObject):
 class LogoSplash(QWidget):
     """Small black logo tile, full-window black card, then content."""
     finished = Signal()
+    frame_changed = Signal()
 
     def __init__(self, size, parent: QWidget | None = None):
         if parent is None:
@@ -257,6 +258,7 @@ class LogoSplash(QWidget):
         self._intro = 0.0
         self._expansion = 0.0
         self._logo_opacity = 1.0
+        self._surface_opacity = 1.0
         logo = resources.files('m68he').joinpath('assets/m68-logo-mark.svg').read_bytes()
         self._renderer = QSvgRenderer(logo.replace(b'fill="black"', b'fill="white"'), self)
         self._sequence = QSequentialAnimationGroup(self)
@@ -269,6 +271,7 @@ class LogoSplash(QWidget):
             def update(value):
                 setattr(self, attribute, float(value))
                 self.update()
+                self.frame_changed.emit()
             animation.valueChanged.connect(update)
             self._sequence.addAnimation(animation)
         from .themes import motion_duration
@@ -299,14 +302,10 @@ class LogoSplash(QWidget):
         painter = QPainter(self)
         painter.setRenderHint(QPainter.RenderHint.Antialiasing)
         painter.setPen(Qt.PenStyle.NoPen)
-        # As a child overlay, stay opaque so the workbench cannot leak through
-        # before the welcome scene is ready.
-        if self.parentWidget() is not None:
-            painter.fillRect(self.rect(), QColor('#06070a'))
         width = 120 + (self.width() - 120) * self._expansion
         height = 120 + (self.height() - 120) * self._expansion
         card = QRectF((self.width() - width) / 2, (self.height() - height) / 2, width, height)
-        painter.setOpacity(self._intro)
+        painter.setOpacity(self._intro * self._surface_opacity)
         # Match the Wave Mesh base color for a seamless handoff.
         painter.setBrush(QColor('#06070a'))
         painter.drawRoundedRect(card, 18, 18)
@@ -315,5 +314,100 @@ class LogoSplash(QWidget):
         painter.setPen(QColor(201, 214, 234, 28))
         painter.setBrush(Qt.BrushStyle.NoBrush)
         painter.drawRoundedRect(card.adjusted(.5, .5, -.5, -.5), 18, 18)
-        painter.setOpacity(self._intro * self._logo_opacity)
+        painter.setOpacity(self._intro * self._logo_opacity * self._surface_opacity)
         self._renderer.render(painter, QRectF((self.width() - 72) / 2, (self.height() - 72) / 2, 72, 72))
+
+
+class StartupTransition(QObject):
+    """One native window, clipped to the growing card; no effects on WebEngine."""
+    finished = Signal()
+
+    def __init__(self, window):
+        super().__init__(window)
+        from PySide6.QtCore import QVariantAnimation, QEasingCurve
+        self.window = window
+        self.content = window.centralWidget()
+        self.status = window.statusBar()
+        self._status_visible = not self.status.isHidden()
+        self._style = window.styleSheet()
+        self.content.hide()
+        self.status.hide()
+        window.setStyleSheet(self._style + '\nQMainWindow { background: #06070a; }')
+        self.splash = LogoSplash(window.size(), parent=window)
+        self.splash.frame_changed.connect(self._clip_card)
+        self.splash.finished.connect(self._expanded)
+        self._revealing = False
+        self._done = False
+        self._fade = QVariantAnimation(self)
+        self._fade.setStartValue(0.0)
+        self._fade.setEndValue(1.0)
+        self._fade.setEasingCurve(QEasingCurve.Type.InOutCubic)
+        self._fade.valueChanged.connect(self._fade_frame)
+        self._fade.finished.connect(self._finish)
+        self._ready_timer = QTimer(self)
+        self._ready_timer.setSingleShot(True)
+        self._ready_timer.timeout.connect(self.reveal)
+
+    def start(self):
+        from .themes import prefers_reduced_motion
+        if not prefers_reduced_motion():
+            self.window.setWindowOpacity(0.0)
+        self._clip_card()
+        self.window.show()
+        self.splash.show()
+        self.splash.raise_()
+
+    def _clip_card(self):
+        from PySide6.QtCore import QRectF
+        from PySide6.QtGui import QPainterPath,QRegion
+        splash = self.splash
+        width = 120+(self.window.width()-120)*splash._expansion
+        height = 120+(self.window.height()-120)*splash._expansion
+        path = QPainterPath()
+        path.addRoundedRect(QRectF((self.window.width()-width)/2,
+                                  (self.window.height()-height)/2,width,height),18,18)
+        self.window.setMask(QRegion(path.toFillPolygon().toPolygon()))
+        self.window.setWindowOpacity(splash._intro)
+
+    def _expanded(self):
+        self.window.setWindowOpacity(1.0)
+        self.window.clearMask()
+        self.content.show()
+        if self._status_visible:
+            self.status.show()
+        self.splash.raise_()
+        view = getattr(self.window,'_welcome_web',None)
+        if view is not None and not getattr(self.window,'_welcome_web_ready',False):
+            view.loadFinished.connect(self._scene_loaded)
+            self._ready_timer.start(12000)
+        else:
+            self._ready_timer.start(180)
+
+    def _scene_loaded(self,*_):
+        if not self._revealing and not self._done:
+            self._ready_timer.start(180)
+
+    def reveal(self):
+        if self._revealing or self._done:
+            return
+        from .themes import motion_duration
+        self._revealing = True
+        self._ready_timer.stop()
+        self._fade.setDuration(motion_duration(650))
+        self._fade.start()
+
+    def _fade_frame(self,value):
+        # Fade the mark first, then dissolve only the black overlay.  The real
+        # content is painted directly, including the native WebEngine surface.
+        value = float(value)
+        self.splash._logo_opacity = max(0.0,1-value/.35)
+        self.splash._surface_opacity = 1-max(0.0,(value-.25)/.75)
+        self.splash.update()
+
+    def _finish(self):
+        self._done = True
+        self.splash.hide()
+        self.window.clearMask()
+        self.window.setWindowOpacity(1.0)
+        self.window.setStyleSheet(self._style)
+        self.finished.emit()

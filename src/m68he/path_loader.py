@@ -26,6 +26,12 @@ def worm_offset(phase):
     return a+(b-a)*y
 
 
+def loader_svg(phase):
+    return f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
+    <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop stop-color="{OBSIDIAN_THEME.accent_hover}"/><stop offset="1" stop-color="{OBSIDIAN_THEME.accent}"/></linearGradient></defs>
+    <path d="{PATH}" fill="none" stroke="url(#g)" stroke-width="16" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="44 1111" stroke-dashoffset="{worm_offset(phase):.3f}"/></svg>'''
+
+
 class PathLoader(WaveLoader):
     def __init__(self,parent=None):
         super().__init__(parent)
@@ -59,10 +65,7 @@ class PathLoader(WaveLoader):
                 dx = left[1]+(right[1]-left[1])*t
                 dy = left[2]+(right[2]-left[2])*t
                 break
-        svg = f'''<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128">
-        <defs><linearGradient id="g" x1="0" y1="0" x2="0" y2="1"><stop stop-color="{OBSIDIAN_THEME.accent_hover}"/><stop offset="1" stop-color="{OBSIDIAN_THEME.accent}"/></linearGradient></defs>
-        <path d="{PATH}" fill="none" stroke="url(#g)" stroke-width="16" stroke-linecap="round" stroke-linejoin="round" stroke-dasharray="44 1111" stroke-dashoffset="{worm_offset(phase):.3f}"/></svg>'''
-        self._renderer.load(svg.encode())
+        self._renderer.load(loader_svg(phase).encode())
         # Supersample the vector stroke at the screen's actual pixel density.
         # Transparent pixels retain the application's blurred backdrop underneath.
         scale = 3 * self.devicePixelRatioF()

@@ -108,3 +108,25 @@ Ver detalhamento completo em [`docs/M68HE-RGB-KEYMAP-MURAL-COMMANDS.md`](M68HE-R
 - **Mural (`08/01` agrupado por cor e `08/02` uniforme) — Integrado via `wired-fallback` (2026-12-06):**
   - `82/0F` (`getDeviceFeatures`) retornou vazio e `A1/00` (`getLedBeads`) retornou apenas eco → estratégia oficial `wired-fallback` selecionada.
   - Streaming de 4 quadrantes (2 pacotes HID em `08/01`) e cor uniforme (1 pacote em `08/02`) validados em transporte com restauração confirmada do `MainRgb` anterior; confirmação visual dos LEDs físicos fica para observação do usuário.
+
+
+## 2026-12-10 — Retenção do streaming após animação de conexão
+
+**Estado: diagnóstico; retorno óptico rápido não resolvido.** O usuário confirmou o atraso tanto em Luz fixa (1) quanto em Arco-íris (3). A troca manual instantânea ocorre depois que o RGB nativo já voltou, não durante o intervalo escuro. No hardware conectado, `82/01` identificou UUID `0x110000000064` e `82/02` retornou `02 01` (v1.2).
+
+Os registros do aplicativo mostraram confirmação de `MainRgb` em 50–56 ms, brilho 20/20, sem comprovar saída óptica. Reduzir o fade, eliminar o fade, alternar efeito, e escrever um registro temporário desligado não resolveram o atraso observado. Um quadro branco final apenas produziu um clarão; foi removido. As alternâncias extras também foram removidas.
+
+### Evidência estática no firmware publicado v1.4 (não instalado)
+
+Origem: catálogo público `https://hubx.pro/api/v1/firmware/fetch?device_uuid=0x110000000064&type=EXE&current_version=0x0000`, pacote `V1.4_RX195UK版(M68 HE系列)_0.01_B08_8K_ARGB_32K_20260730.zip`, MD5 `b2fc9943b45b2139cd728c0feca84fd4`, verificado antes de extrair. O executável autoextraível foi aberto como ZIP, sem execução. `firmware.bin` tem 164480 bytes, com vetor da aplicação no deslocamento `0x8000`, endereço `0x08010000`. Nenhum firmware foi gravado.
+
+- `0x080226f8`: rotina chamada pelo dispatcher de `08`; acumula os pacotes e interpreta parâmetros 1 (RGB por tecla) e 2 (RGB uniforme). Chama a limpeza de buffers `0x08011208` e sinaliza quadro pronto pelo bit `0x80000000` em `0x2000005c`.
+- `0x08021f5c`: consome o quadro pronto e envia os valores ao framebuffer físico. Em `0x08021fb0–0x08021fb4`, arma o contador de `0x20000098` com `0x1f4` = 500.
+- `0x080215ac–0x080215ba`: se há quadro pronto **ou** contador diferente de zero, permanece no caminho de streaming e pula o dispatcher dos efeitos nativos.
+- `0x08017f86–0x08017f9c`: decrementa o contador e solicita reinicialização do efeito nativo quando chega a zero.
+- `0x08022510`: SysTick configurado em SystemCoreClock/2000. `0x0801c762–0x0801c766`: tarefa `0x08017ef8`, que contém o decremento, registrada a cada 20 ticks. A retenção deduzida neste binário é 500 × 20 / 2000 = **5 segundos após o último quadro**.
+- Na análise das referências ao contador neste binário, não foi encontrado um comando HID de efeito/brilho que o zere. Isso não prova inexistência de uma rota não identificada. O firmware instalado v1.2 não foi extraído nem analisado; a mesma duração exata nele ainda precisa de medição óptica.
+
+O driver WebHID oficial também separa `updateRGB`/`updateFullKeysRGB` (`08/01`, `08/02`) de `setEffect`/`changeEffect`. A limpeza de saída do Mural mapeia as teclas para preto; não identifica uma liberação imediata do streaming. Fontes consultadas: `https://he.furycube.com/assets/vendor-bytech-B_YZLyGH.js` e `https://he.furycube.com/assets/Mural-DBL1bbAR.js`.
+
+**Restrição do usuário:** manter a animação física. Não substituir por animação apenas na interface, não inserir outra cor para mascarar a espera e não tratar readback como comprovação óptica. Próximo avanço exige encontrar uma rota de liberação válida para este firmware ou outra implementação física que preserve as configurações; não enviar opcodes desconhecidos como correção presumida.

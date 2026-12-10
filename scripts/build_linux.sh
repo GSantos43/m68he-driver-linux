@@ -2,9 +2,9 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-VERSION="0.9.2"
+VERSION="0.9.5"
 
-if [[ ! -x .venv/bin/python ]]; then
+if [[ -z "${M68_BUILD_PYTHON:-}" && ! -x .venv/bin/python ]]; then
   if ! python3 -m venv .venv 2>/dev/null; then
     rm -rf .venv
     python3 -m venv --without-pip .venv
@@ -12,12 +12,14 @@ if [[ ! -x .venv/bin/python ]]; then
   fi
 fi
 
-.venv/bin/python -m pip install --no-build-isolation .
-.venv/bin/python -m PyInstaller \
+BUILD_PYTHON="${M68_BUILD_PYTHON:-.venv/bin/python}"
+"$BUILD_PYTHON" -m pip install --no-build-isolation .
+"$BUILD_PYTHON" -m PyInstaller \
   --noconfirm \
   --clean \
   --onedir \
   --windowed \
+  --paths src \
   --collect-data m68he \
   --hidden-import hidraw \
   --hidden-import PIL.ImageSequence \
@@ -101,5 +103,5 @@ chmod 0755 "$stage/DEBIAN/postinst" "$stage/DEBIAN/postrm"
 chmod 0644 "$stage/lib/udev/rules.d/70-m68he.rules" "$stage/usr/share/applications/m68he-control.desktop"
 
 deb_out="dist/m68he-control_${VERSION}_${arch}.deb"
-dpkg-deb --root-owner-group --build "$stage" "$deb_out"
+dpkg-deb --threads-max=2 -Zgzip -z6 --root-owner-group --build "$stage" "$deb_out"
 echo "Pacote Linux gerado: $deb_out"

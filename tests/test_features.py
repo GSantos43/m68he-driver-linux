@@ -666,7 +666,7 @@ class ConnectRgbWaveTests(unittest.TestCase):
         import time
         from unittest.mock import MagicMock
         from PySide6.QtWidgets import QApplication
-        from m68he.lighting import CONNECT_FX_BLACKOUT_S, CONNECT_FX_RESUME_S, CONNECT_FX_TOTAL_S
+        from m68he.lighting import CONNECT_FX_BLACKOUT_S, CONNECT_FX_TOTAL_S
         from m68he.protocol import MainRgb
         from m68he.qt_gui import HidWorker
 
@@ -680,9 +680,10 @@ class ConnectRgbWaveTests(unittest.TestCase):
 
         worker.lighting.stream_uniform_rgb = lambda c: (uniform_calls.append(c), 1)[1]  # type: ignore[method-assign]
         worker.lighting.stream_live_rgb = lambda m: (live_calls.append(dict(m)), 2)[1]  # type: ignore[method-assign]
-        worker.lighting.stream_main_rgb_step = lambda s, b, enter_effect=False: resume_steps.append(  # type: ignore[method-assign]
-            (s, b, enter_effect)
-        )
+        def restore(setting):
+            resume_steps.append((setting, setting.brightness, False))
+            return setting
+        worker.lighting.resume_main_rgb = restore
         worker.connect_fx_finished.connect(finished_epochs.append)
 
         saved = MainRgb(effect=1, color_index=0, color=(255, 255, 255), brightness=15, speed=2)
@@ -696,29 +697,18 @@ class ConnectRgbWaveTests(unittest.TestCase):
         worker._tick_connect_fx()
         self.assertGreaterEqual(len(live_calls), 1)
 
-        # Step into Phase 5 fade-in start (brightness starts low with enter_effect=True)
+        # The saved record is verified before completion; this does not measure LED output.
+        worker.connect_fx_finished.connect(lambda _: self.assertEqual(resume_steps, [(saved, saved.brightness, False)]))
         worker._connect_fx_start_ts = time.monotonic() - (CONNECT_FX_TOTAL_S + 0.01)
-        worker._tick_connect_fx()
-        self.assertTrue(worker._connect_fx_active)
-        self.assertEqual(len(resume_steps), 1)
-        self.assertEqual(resume_steps[0][0], saved)
-        self.assertLess(resume_steps[0][1], 5)
-        self.assertTrue(resume_steps[0][2])
-
-        # Mid fade-in -> brightness rises monotonically without re-entering effect
-        worker._connect_fx_start_ts = time.monotonic() - (CONNECT_FX_TOTAL_S + CONNECT_FX_RESUME_S * 0.55)
-        worker._tick_connect_fx()
-        self.assertGreater(resume_steps[-1][1], resume_steps[0][1])
-        self.assertLess(resume_steps[-1][1], saved.brightness)
-        self.assertFalse(resume_steps[-1][2])
-
-        # Past fade-in completion -> reaches exact saved.brightness and emits connect_fx_finished
-        worker._connect_fx_start_ts = time.monotonic() - (CONNECT_FX_TOTAL_S + CONNECT_FX_RESUME_S + 0.05)
         worker._tick_connect_fx()
         app.processEvents()
         self.assertFalse(worker._connect_fx_active)
-        self.assertEqual(resume_steps[-1][1], saved.brightness)
+        self.assertEqual(resume_steps, [(saved, saved.brightness, False)])
+        self.assertNotIn((255, 255, 255), uniform_calls)
         self.assertEqual(finished_epochs, [7])
+        worker._tick_connect_fx()
+        self.assertEqual(len(resume_steps), 1)
+
 
 
 if __name__ == "__main__":

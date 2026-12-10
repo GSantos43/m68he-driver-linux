@@ -143,7 +143,7 @@ Para gerar o pacote a partir do código:
 bash scripts/build_linux.sh
 ```
 
-Gera `dist/m68he-control_0.9.2_amd64.deb` contendo:
+Gera `dist/m68he-control_0.9.5_amd64.deb` contendo:
 - Aplicativo autocontido em `/opt/m68he-control/M68HE-Control` e comando `/usr/bin/m68he-control`
 - Regra udev `/lib/udev/rules.d/70-m68he.rules` com recarga automática em `postinst`/`postrm`
 - Entrada de menu `/usr/share/applications/m68he-control.desktop` (validada com `desktop-file-validate`)
@@ -152,7 +152,7 @@ Gera `dist/m68he-control_0.9.2_amd64.deb` contendo:
 Para instalar no Debian/Ubuntu:
 
 ```bash
-sudo apt install ./dist/m68he-control_0.9.2_amd64.deb
+sudo apt install ./dist/m68he-control_0.9.5_amd64.deb
 ```
 
 ### Windows (Inno Setup)
@@ -254,3 +254,14 @@ A antiga linha de controles foi substituída pelas abas **Ativação** e **Funç
 No editor de perfil, clique em **Atalho global**, pressione uma combinação como **Ctrl+Alt+1** e salve o perfil. **Limpar atalho** remove a combinação após salvar. Os atalhos funcionam em outras aplicações e com a janela oculta na sessão Linux X11; combinações repetidas entre perfis são rejeitadas e conflitos com outros aplicativos são reportados no status. O teclado precisa estar conectado. Operações em andamento e rascunhos pendentes continuam protegidos.
 
 Fechar a janela mantém o aplicativo e o monitoramento em segundo plano quando há uma bandeja disponível. Clique esquerdo no ícone abre **Open M68HE** e **Quit**. **Open M68HE** restaura a janela; **Quit** encerra a comunicação com o teclado e libera os atalhos. O tooltip mostra o último perfil aplicado e notificações informam o resultado enquanto a janela está oculta. Sem bandeja disponível, o fechamento mantém o comportamento de encerrar. Sessões Wayland ainda não têm suporte a atalhos globais nesta implementação.
+
+Durante a aplicação de perfis, o ícone da bandeja é substituído pelo loading verde animado e retorna ao ícone normal ao concluir ou falhar. Isso funciona sem foco e com a janela oculta; nesse caso, o aplicativo não captura o fundo nem abre a janela para mostrar o overlay.
+
+A abertura usa uma única janela nativa recortada inicialmente em um card de 120 × 120. O card cresce até o tamanho da aplicação; então o logo desaparece e o fundo revela o conteúdo. A transição não aplica `QGraphicsOpacityEffect` sobre o WebEngine, evitando a composição duplicada do fundo.
+
+
+### Importar e exportar perfis
+
+Em **Gerenciamento de configurações → Perfis mapeados**, use **Importar** para abrir um JSON ou **Exportar** para salvar o perfil selecionado com o seletor nativo do sistema. A exportação utiliza a versão salva; salve ou descarte rascunhos antes de transferir. O arquivo `.m68profile.json` contém alturas, os dois bancos e suas três camadas, padrões de restauração, layout de entrada, fundo e atalho global.
+
+A importação valida estrutura, versão, valores e compatibilidade com o conjunto de teclas mostrado no aplicativo. Também aceita o JSON local antigo de um perfil. Cada importação cria uma identidade nova; nomes repetidos recebem o sufixo “importado”. Um atalho já utilizado é removido da cópia e informado no status. A ativação automática por layout é desabilitada na cópia importada para evitar aplicação inesperada. Nenhum comando é enviado ao teclado ao importar; selecione **Salvar e aplicar** para gravar o perfil quando desejar. A exportação confirma a substituição de arquivos existentes e não permite sobrescrever o armazenamento interno de perfis. O limite de importação é 2 MB.

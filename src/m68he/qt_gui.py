@@ -14,7 +14,6 @@ import time
 
 from PySide6.QtCore import (
     QEasingCurve, QEvent, QMetaObject, QObject, QPoint, QPointF, QRect, QRectF,
-    QParallelAnimationGroup, QPauseAnimation, QPropertyAnimation, QSequentialAnimationGroup,
     QSize, Qt, QThread, QTimer, QVariantAnimation, Signal, Slot,
 )
 from PySide6.QtGui import (
@@ -48,11 +47,11 @@ from .keymap import (
     system_ui_label,
 )
 from .lighting import (
-    BRIGHTNESS_MAX, BRIGHTNESS_MIN, COLOR_INDEX_RANDOM, CONNECT_FX_RESUME_S,
+    BRIGHTNESS_MAX, BRIGHTNESS_MIN, COLOR_INDEX_RANDOM,
     CONNECT_FX_TOTAL_S, CUSTOM_EFFECT_ID, MAIN_RGB_EFFECTS,
     MAX_EDITABLE_EFFECT_ID, PRESET_COLORS, SPEED_MAX, SPEED_MIN,
     LightingService, compute_center_m_key_ids, compute_key_radial_distances,
-    compute_resume_brightness, effect_name, format_rgb_summary,
+    effect_name, format_rgb_summary,
     get_effect_spec, is_editable_record, render_connect_wave_frame,
 )
 from .mural import (
@@ -171,7 +170,6 @@ class AnimatedDeviceCard(QWidget):
         self.setMaximumSize(460, 460)
         self.setCursor(Qt.CursorShape.PointingHandCursor)
         self.setMouseTracking(True)
-        self.setToolTip("Abrir o M68 HE Control")
         self.setAccessibleName("Abrir o M68 HE Control")
         self._tilt_x = self._tilt_y = 0.0
         self._target_tilt_x = self._target_tilt_y = 0.0
@@ -3037,35 +3035,20 @@ class HidWorker(QObject):
         )
         if uniform is None and per_key is None:
             saved = self._connect_fx_saved_main
-            # Phase 5: Immediately resume normal RGB animation and fade its brightness in (0 -> saved.brightness)
-            if saved is not None and saved.effect != 0 and saved.brightness >= 1:
-                t_resume = elapsed - CONNECT_FX_TOTAL_S
-                if t_resume < CONNECT_FX_RESUME_S:
-                    progress = max(0.0, min(1.0, t_resume / CONNECT_FX_RESUME_S))
-                    first_step = not self._connect_fx_resuming
-                    step_b = 0 if first_step else compute_resume_brightness(saved.brightness, progress)
-                    self._connect_fx_resuming = True
-                    if first_step or step_b != self._connect_fx_last_brightness:
-                        try:
-                            self.lighting.stream_main_rgb_step(
-                                saved, step_b, enter_effect=first_step
-                            )
-                            self._connect_fx_last_brightness = step_b
-                        except OSError as exc:
-                            self._drop_transport()
-                            self.connection_lost.emit(str(exc))
-                        except (ValueError, TimeoutError):
-                            self._stop_connect_fx(restore=True, emit_done=True)
+            if saved is not None:
+                started = time.monotonic()
+                try:
+                    actual = self.lighting.resume_main_rgb(saved)
+                except OSError as exc:
+                    self._drop_transport()
+                    self.connection_lost.emit(str(exc))
                     return
-                if self._connect_fx_last_brightness != saved.brightness:
-                    try:
-                        self.lighting.stream_main_rgb_step(
-                            saved,
-                            saved.brightness,
-                            enter_effect=not self._connect_fx_resuming,
-                        )
-                    except (OSError, ValueError, TimeoutError):
-                        pass
+                except (ValueError, TimeoutError):
+                    self._stop_connect_fx(restore=True, emit_done=True)
+                    return
+                print(f'[connect-rgb] configuration verified in {(time.monotonic()-started)*1000:.1f} ms; '
+                      f'timer lateness={max(0,elapsed-CONNECT_FX_TOTAL_S)*1000:.1f} ms; '
+                      f'effect={actual.effect}; brightness={actual.brightness}; LED output not measured', flush=True)
                 self._stop_connect_fx(restore=False, emit_done=True)
                 return
             self._stop_connect_fx(restore=True, emit_done=True)
@@ -3872,6 +3855,8 @@ class MainWindow(QMainWindow):
         self._global_shortcuts.configure(self._saved_profiles.values())
         self._tray = QSystemTrayIcon(load_app_icon(), self)
         self._tray.setToolTip('M68 HE Control')
+        from .tray_loading import TrayLoading
+        self._tray_loading = TrayLoading(self._tray, self)
         self._tray_menu = QMenu(self)
         self._tray_menu.addAction('Open M68HE', self._open_from_tray)
         self._tray_menu.addSeparator()
@@ -3879,6 +3864,8 @@ class MainWindow(QMainWindow):
         self._tray.setContextMenu(self._tray_menu)
         self._tray.activated.connect(self._tray_activated)
         self._tray.show()
+        from .tray_loading import TrayLoading
+        self._tray_loading = TrayLoading(self._tray, self)
         if self._global_shortcuts.errors:
             self.statusBar().showMessage('; '.join(self._global_shortcuts.errors))
 
@@ -6437,6 +6424,19 @@ class MainWindow(QMainWindow):
         top_bar.addWidget(self._profile_delete_btn)
         local_box.addLayout(top_bar)
 
+        transfer_bar = QHBoxLayout()
+        hint = QLabel('Arquivos de perfil')
+        hint.setProperty('role', 'muted')
+        transfer_bar.addWidget(hint)
+        transfer_bar.addStretch()
+        self._profile_import_btn = QPushButton('Importar')
+        self._profile_import_btn.clicked.connect(lambda: self._open_profile_transfer('import'))
+        transfer_bar.addWidget(self._profile_import_btn)
+        self._profile_export_btn = QPushButton('Exportar')
+        self._profile_export_btn.setEnabled(False)
+        self._profile_export_btn.clicked.connect(lambda: self._open_profile_transfer('export'))
+        transfer_bar.addWidget(self._profile_export_btn)
+        local_box.addLayout(transfer_bar)
         # Inline creation bar (no native dialogs)
         self.profile_creation = QFrame()
         self.profile_creation.setObjectName("profile-inline-bar")
@@ -7968,6 +7968,8 @@ class MainWindow(QMainWindow):
                     ),
                 )
         has_selection = self._saved_profile_selected in self._saved_profiles
+        if hasattr(self, "_profile_export_btn"):
+            self._profile_export_btn.setEnabled(has_selection)
         if hasattr(self, "_profile_duplicate_btn"):
             self._profile_duplicate_btn.setEnabled(has_selection)
             self._profile_update_btn.setEnabled(has_selection)
@@ -8036,6 +8038,52 @@ class MainWindow(QMainWindow):
             self._saved_profile_active = None
         self._sync_profile_background(profile.get("background"))
         self._refresh_saved_profiles()
+
+    def _open_profile_transfer(self, mode):
+        import re
+        from pathlib import Path
+        from PySide6.QtCore import QStandardPaths
+        from .profile_transfer import import_profile, export_profile
+        if not self.profile_editor.can_leave():
+            return
+        profile = self._selected_saved_profile()
+        if mode == 'export' and profile is None:
+            self.saved_profile_status.setText('Selecione um perfil para exportar.')
+            return
+        start = getattr(self, '_profile_transfer_directory', '') or QStandardPaths.writableLocation(QStandardPaths.StandardLocation.DocumentsLocation) or str(Path.home())
+        if mode == 'import':
+            path, _ = QFileDialog.getOpenFileName(self, 'Importar perfil', start, 'Perfis JSON (*.json)')
+            if not path:
+                return
+        else:
+            name = re.sub(r'[^A-Za-z0-9_-]+', '-', profile['name']).strip('-')[:64] or 'perfil'
+            dialog = QFileDialog(self, 'Exportar perfil', start)
+            dialog.setAcceptMode(QFileDialog.AcceptMode.AcceptSave)
+            dialog.setFileMode(QFileDialog.FileMode.AnyFile)
+            dialog.setNameFilter('Perfis JSON (*.json)')
+            dialog.setDefaultSuffix('json')
+            dialog.selectFile(name + '.m68profile.json')
+            if not dialog.exec():
+                return
+            path = dialog.selectedFiles()[0]
+        self._profile_transfer_directory = str(Path(path).parent)
+        try:
+            if mode == 'import':
+                imported, notes = import_profile(path, [key['id'] for key, _ in self.keyboard.keys])
+                self._layout_auto_attempt = None
+                self._refresh_saved_profiles()
+                self._select_editor_profile(imported['id'])
+                message = f'Perfil “{imported["name"]}” importado no computador. Nenhuma configuração foi aplicada ao teclado.'
+                if notes:
+                    message += ' ' + ' '.join(notes)
+            else:
+                # The native save dialog confirms replacing the final filename.
+                export_profile(profile, path, overwrite=Path(path).exists())
+                message = f'Perfil exportado para {path}'
+        except (OSError, ValueError, TypeError, KeyError, RecursionError) as exc:
+            message = f'Não foi possível {"importar" if mode == "import" else "exportar"} o perfil: {exc}'
+        self.saved_profile_status.setText(message)
+        self.statusBar().showMessage(message, 15000)
 
     def _duplicate_saved_profile(self):
         from .saved_profiles import save_profile
@@ -8143,15 +8191,19 @@ class MainWindow(QMainWindow):
             self.saved_profile_status.setText("Pare o Mural antes de gerenciar os perfis.")
             return
         self._saved_profile_pending = profile
+        self._tray_loading.start(profile['name'])
         self._req_clear_spotlight.emit()
         self._workbench_shell.setEnabled(False)
         self.titlebar.setEnabled(False)
-        if self._profile_loading is None:
-            from .profile_loading import ProfileLoadingOverlay
-            self._profile_loading = ProfileLoadingOverlay(self._window_shell)
-        self._profile_loading.set_theme(self._theme)
-        self._profile_loading.spinner.set_reduced_motion(self.welcome_fluid.is_reduced_motion() or self._profile_background_config.get('reduced_motion', False))
-        self._profile_loading.begin(operation, profile["name"])
+        # Background activation only updates the tray: no screenshot, WebEngine
+        # repaint or window activation is needed while the app is hidden.
+        if self.isVisible() and not self.isMinimized():
+            if self._profile_loading is None:
+                from .profile_loading import ProfileLoadingOverlay
+                self._profile_loading = ProfileLoadingOverlay(self._window_shell)
+            self._profile_loading.set_theme(self._theme)
+            self._profile_loading.spinner.set_reduced_motion(self.welcome_fluid.is_reduced_motion() or self._profile_background_config.get('reduced_motion', False))
+            self._profile_loading.begin(operation, profile["name"])
         self.saved_profile_status.setText("Lendo teclado…" if operation == "capture" else "Aplicando perfil e verificando gravações…")
         self.statusBar().showMessage(self.saved_profile_status.text())
         self._req_saved_profile.emit(operation, profile.get("snapshot"), [key["id"] for key, _ in self.keyboard.keys])
@@ -8164,6 +8216,7 @@ class MainWindow(QMainWindow):
         from .saved_profiles import save_profile
         profile = self._saved_profile_pending
         self._saved_profile_pending = None
+        self._tray_loading.stop()
         self._workbench_shell.setEnabled(True)
         self.titlebar.setEnabled(True)
         if profile is None:
@@ -8178,7 +8231,7 @@ class MainWindow(QMainWindow):
             except OSError as exc:
                 error = str(exc)
         self._refresh_saved_profiles()
-        if self._profile_loading:
+        if self._profile_loading and self._profile_loading.busy:
             self._profile_loading.finish(error)
         message = error or f'Perfil "{profile["name"]}" ' + ("salvo." if operation == "capture" else "aplicado e confirmado no teclado.")
         self.saved_profile_status.setText(message)
@@ -9513,6 +9566,7 @@ class MainWindow(QMainWindow):
             self._preparation.cancel()
         if hasattr(self, '_global_shortcuts'):
             self._global_shortcuts.close()
+            self._tray_loading.stop()
             self._tray.hide()
         self.scan_timer.stop()
         self._input_layout_timer.stop()
@@ -9551,69 +9605,9 @@ def main(argv: list[str] | None = None) -> None:
         window.begin_dependency_preparation(known.prepare_dependencies, route=known.page, connect=known.connect)
     elif known.page and known.page in window.pages:
         window._enter_workbench(known.page, animate=False)
-    from .startup import LogoSplash
-    # The splash is a child overlay of the main window.  Keeping both stages
-    # in one native window prevents the window manager from exposing a second
-    # window/workspace between the splash and the welcome screen.
-    splash = LogoSplash(window.size(), parent=window)
-    wave_fade = QGraphicsOpacityEffect(window.welcome_background)
-    wave_fade.setOpacity(0.0)
-    window.welcome_background.setGraphicsEffect(wave_fade)
-    welcome_fade = QGraphicsOpacityEffect(window._welcome_grid)
-    welcome_fade.setOpacity(0.0)
-    window._welcome_grid.setGraphicsEffect(welcome_fade)
-    ready_timer = QTimer(splash)
-    ready_timer.setSingleShot(True)
-    def fade_content():
-        if not splash.isVisible():
-            return
-        ready_timer.stop()
-        splash_fade = QGraphicsOpacityEffect(splash)
-        splash_fade.setOpacity(1.0)
-        splash.setGraphicsEffect(splash_fade)
-        handoff = QSequentialAnimationGroup(splash)
-        out = QPropertyAnimation(splash_fade, b"opacity", handoff)
-        out.setDuration(1600)
-        out.setStartValue(1.0)
-        out.setEndValue(0.0)
-        out.setEasingCurve(QEasingCurve.Type.OutCubic)
-        pause = QPauseAnimation(120, handoff)
-        intro = QParallelAnimationGroup(handoff)
-        for effect in (wave_fade, welcome_fade):
-            into = QPropertyAnimation(effect, b"opacity", intro)
-            into.setDuration(650)
-            into.setStartValue(0.0)
-            into.setEndValue(1.0)
-            into.setEasingCurve(QEasingCurve.Type.OutCubic)
-            intro.addAnimation(into)
-        handoff.addAnimation(out)
-        handoff.addAnimation(pause)
-        handoff.addAnimation(intro)
-        def finish_handoff() -> None:
-            splash.hide()
-            splash.setGraphicsEffect(None)
-            window._restore_window_focus()
-        handoff.finished.connect(finish_handoff)
-        handoff.start()
-    ready_timer.timeout.connect(fade_content)
-    def wait_for_scene():
-        view = window._welcome_web
-        if view is not None:
-            if window._welcome_web_ready:
-                QTimer.singleShot(180, fade_content)
-                return
-            view.loadFinished.connect(lambda _ok: QTimer.singleShot(180, fade_content))
-            # Qt WebEngine's cold start can take longer than a couple of
-            # seconds.  Keeping the splash until its first scene is painted
-            # avoids exposing the temporary native fallback background.
-            ready_timer.start(12000)
-        else:
-            QTimer.singleShot(180, fade_content)
-    def show_window_with_splash():
-        window.show()
-        splash.show()
-    splash.finished.connect(wait_for_scene)
-    show_window_with_splash()
+    from .startup import StartupTransition
+    window._startup_transition = StartupTransition(window)
+    window._startup_transition.start()
     if known.connect and not known.prepare_dependencies:
         QTimer.singleShot(120, window.toggle_connection)
     raise SystemExit(app.exec())

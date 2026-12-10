@@ -390,7 +390,6 @@ CONNECT_FX_BLACKOUT_S = 0.10
 CONNECT_FX_EXPAND_S = 0.62
 CONNECT_FX_HOLD_S = 0.60   # 'M' rises from dim glow to full bright emerald peak
 CONNECT_FX_FADE_S = 0.24   # Smooth fade-out of the 'M'
-CONNECT_FX_RESUME_S = 0.26  # Fast hardware brightness fade-in (0 -> saved.brightness) of normal RGB
 CONNECT_FX_TOTAL_S = CONNECT_FX_BLACKOUT_S + CONNECT_FX_EXPAND_S + CONNECT_FX_HOLD_S + CONNECT_FX_FADE_S
 CONNECT_FX_EMERALD: tuple[int, int, int] = (0, 240, 96)
 CONNECT_FX_BLUE: tuple[int, int, int] = (0, 120, 255)

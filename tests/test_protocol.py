@@ -76,6 +76,24 @@ def make_input_report(command: int, parameter: int = 0, data: bytes = b"") -> by
 
 
 class ProtocolTests(unittest.TestCase):
+    def test_restore_preserves_record_without_extra_white_or_disabled_mode(self):
+        from m68he import protocol
+        from unittest.mock import Mock
+        from m68he.transport import make_output_report
+        saved = MainRgb(effect=3, color_index=0, color=(255,255,255), brightness=20, speed=2)
+        operations = []
+        transport = Mock()
+        transport.write.side_effect = lambda data: operations.append(('write', protocol.decode_frame(make_output_report(data)).data))
+        def change(_transport, command, parameter, data):
+            operations.append(('switch', data))
+        def verify(_transport, setting):
+            operations.append(('verify', setting))
+            return setting
+        with patch.object(protocol, 'exchange', side_effect=change), patch.object(protocol, 'set_main_rgb', side_effect=verify):
+            actual = protocol.resume_main_rgb(transport, saved)
+        self.assertEqual(operations, [('write', bytes([3])), ('verify', saved)])
+        self.assertEqual(actual, saved)
+
     def test_known_profile_request_frame(self):
         payload = encode_frame(0x90)
         self.assertEqual(payload[:6], bytes.fromhex("90 00 00 01 00 00"))

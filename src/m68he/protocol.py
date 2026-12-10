@@ -442,7 +442,7 @@ def write_main_rgb_step(
 
 
 def resume_main_rgb(transport: HidTransport, setting: MainRgb) -> MainRgb:
-    """Exit volatile RAM live-RGB override (0x08) immediately and restore MainRgb without stalls."""
+    """Restore saved lighting and verify its configuration (not optical LED output)."""
     if setting.effect == CUSTOM_RGB_EFFECT_ID:
         return activate_custom_rgb_mode(transport, setting.brightness)
     transport.write(encode_frame(0x04, 0x02, bytes((setting.effect,))))
