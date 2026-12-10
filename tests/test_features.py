@@ -570,5 +570,156 @@ class GuiAsyncStateMachineTests(unittest.TestCase):
             app.processEvents()
 
 
+class ConnectRgbWaveTests(unittest.TestCase):
+    def test_connect_wave_blackouts_then_expands_green_and_blue_with_center_m(self) -> None:
+        import json
+        from importlib import resources
+        from m68he.lighting import (
+            CONNECT_FX_BLACKOUT_S,
+            CONNECT_FX_EXPAND_S,
+            CONNECT_FX_HOLD_S,
+            CONNECT_FX_TOTAL_S,
+            compute_center_m_key_ids,
+            compute_key_radial_distances,
+            render_connect_wave_frame,
+        )
+
+        iso_layout = json.loads(resources.files("m68he").joinpath("layout_iso_pt_br.json").read_text("utf-8"))
+        ansi_layout = json.loads(resources.files("m68he").joinpath("layout_ansi.json").read_text("utf-8"))
+        distances = compute_key_radial_distances(iso_layout)
+        m_keys = compute_center_m_key_ids(iso_layout)
+        m_keys_ansi = compute_center_m_key_ids(ansi_layout)
+        self.assertEqual(len(distances), 69)
+        expected_m = frozenset({18, 22, 31, 32, 35, 36, 44, 46, 48, 50, 56, 59, 60, 63, 68, 71})
+        self.assertEqual(m_keys, expected_m)
+        self.assertEqual(m_keys, m_keys_ansi)
+
+        center_kid = min(distances, key=distances.get)
+        corner_kid = max(distances, key=distances.get)
+        self.assertLess(distances[center_kid], 0.15)
+        self.assertGreaterEqual(distances[corner_kid], 0.99)
+
+        # Phase 1: blackout
+        uni, per = render_connect_wave_frame(distances, 0.04, m_keys)
+        self.assertEqual(uni, (0, 0, 0))
+        self.assertIsNone(per)
+
+        # Phase 2 (early): center lights up green while outer corners are still dark
+        uni, per = render_connect_wave_frame(distances, CONNECT_FX_BLACKOUT_S + 0.06, m_keys)
+        self.assertIsNone(uni)
+        assert per is not None
+        cr, cg, cb = per[center_kid]
+        self.assertGreater(cg, 160)
+        self.assertGreater(cg, cr)
+        self.assertGreater(cg, cb)
+        self.assertEqual(per[corner_kid], (0, 0, 0))
+
+        # Phase 2 (mid): interwoven blue waves appear alongside green expansion
+        uni, per = render_connect_wave_frame(distances, CONNECT_FX_BLACKOUT_S + 0.34, m_keys)
+        self.assertIsNone(uni)
+        assert per is not None
+        blue_keys = [kid for kid, (r, g, b) in per.items() if b >= 180 and b > g and b > r]
+        green_keys = [kid for kid, (r, g, b) in per.items() if g >= 160 and g > b]
+        self.assertGreater(len(blue_keys), 0)
+        self.assertGreater(len(green_keys), 0)
+
+        # Phase 3 (start): 16-key 'M' starts with dim green brightness
+        uni, per_dim = render_connect_wave_frame(
+            distances, CONNECT_FX_BLACKOUT_S + CONNECT_FX_EXPAND_S + 0.02, m_keys
+        )
+        self.assertIsNone(uni)
+        assert per_dim is not None
+        dim_g = per_dim[18][1]
+        self.assertGreater(dim_g, 0)
+        self.assertLess(dim_g, 80)
+
+        # Phase 3 (peak): 16-key 'M' ramps smoothly up to full strong green brightness
+        uni, per_bright = render_connect_wave_frame(
+            distances, CONNECT_FX_BLACKOUT_S + CONNECT_FX_EXPAND_S + CONNECT_FX_HOLD_S - 0.06, m_keys
+        )
+        self.assertIsNone(uni)
+        assert per_bright is not None
+        for mk in m_keys:
+            mr, mg, mb = per_bright[mk]
+            self.assertGreaterEqual(mg, 240)
+            self.assertGreater(mg, dim_g)
+            self.assertGreater(mg, mb)
+            self.assertGreater(mg, mr)
+        bg_sample = per_bright[corner_kid]
+        self.assertGreaterEqual(bg_sample[2], bg_sample[1])
+        self.assertEqual(bg_sample[0], 0)
+
+        # Phase 4: smooth fade-out of both M and blue aura
+        uni, per = render_connect_wave_frame(
+            distances, CONNECT_FX_BLACKOUT_S + CONNECT_FX_EXPAND_S + CONNECT_FX_HOLD_S + 0.12, m_keys
+        )
+        self.assertIsNone(uni)
+        assert per is not None
+        m_mid_g = per[18][1]
+        self.assertGreater(m_mid_g, 0)
+        self.assertLess(m_mid_g, 200)
+
+        # Finished
+        self.assertEqual(render_connect_wave_frame(distances, CONNECT_FX_TOTAL_S + 0.01, m_keys), (None, None))
+
+    def test_worker_connect_fx_streams_ram_only_and_restores_saved_rgb(self) -> None:
+        import time
+        from unittest.mock import MagicMock
+        from PySide6.QtWidgets import QApplication
+        from m68he.lighting import CONNECT_FX_BLACKOUT_S, CONNECT_FX_RESUME_S, CONNECT_FX_TOTAL_S
+        from m68he.protocol import MainRgb
+        from m68he.qt_gui import HidWorker
+
+        app = QApplication.instance() or QApplication([])
+        worker = HidWorker()
+        worker.transport = MagicMock()
+        uniform_calls: list[tuple[int, int, int]] = []
+        live_calls: list[dict[int, tuple[int, int, int]]] = []
+        resume_steps: list[tuple[MainRgb, int, bool]] = []
+        finished_epochs: list[int] = []
+
+        worker.lighting.stream_uniform_rgb = lambda c: (uniform_calls.append(c), 1)[1]  # type: ignore[method-assign]
+        worker.lighting.stream_live_rgb = lambda m: (live_calls.append(dict(m)), 2)[1]  # type: ignore[method-assign]
+        worker.lighting.stream_main_rgb_step = lambda s, b, enter_effect=False: resume_steps.append(  # type: ignore[method-assign]
+            (s, b, enter_effect)
+        )
+        worker.connect_fx_finished.connect(finished_epochs.append)
+
+        saved = MainRgb(effect=1, color_index=0, color=(255, 255, 255), brightness=15, speed=2)
+        worker._start_connect_fx(epoch=7, model=0x110000000064, saved_main=saved)
+        self.assertTrue(worker._connect_fx_active)
+        self.assertEqual(len(worker._connect_fx_m_keys), 16)
+        self.assertEqual(uniform_calls[0], (0, 0, 0))
+
+        # Step into radial expansion phase
+        worker._connect_fx_start_ts -= CONNECT_FX_BLACKOUT_S + 0.25
+        worker._tick_connect_fx()
+        self.assertGreaterEqual(len(live_calls), 1)
+
+        # Step into Phase 5 fade-in start (brightness starts low with enter_effect=True)
+        worker._connect_fx_start_ts = time.monotonic() - (CONNECT_FX_TOTAL_S + 0.01)
+        worker._tick_connect_fx()
+        self.assertTrue(worker._connect_fx_active)
+        self.assertEqual(len(resume_steps), 1)
+        self.assertEqual(resume_steps[0][0], saved)
+        self.assertLess(resume_steps[0][1], 5)
+        self.assertTrue(resume_steps[0][2])
+
+        # Mid fade-in -> brightness rises monotonically without re-entering effect
+        worker._connect_fx_start_ts = time.monotonic() - (CONNECT_FX_TOTAL_S + CONNECT_FX_RESUME_S * 0.55)
+        worker._tick_connect_fx()
+        self.assertGreater(resume_steps[-1][1], resume_steps[0][1])
+        self.assertLess(resume_steps[-1][1], saved.brightness)
+        self.assertFalse(resume_steps[-1][2])
+
+        # Past fade-in completion -> reaches exact saved.brightness and emits connect_fx_finished
+        worker._connect_fx_start_ts = time.monotonic() - (CONNECT_FX_TOTAL_S + CONNECT_FX_RESUME_S + 0.05)
+        worker._tick_connect_fx()
+        app.processEvents()
+        self.assertFalse(worker._connect_fx_active)
+        self.assertEqual(resume_steps[-1][1], saved.brightness)
+        self.assertEqual(finished_epochs, [7])
+
+
 if __name__ == "__main__":
     unittest.main()

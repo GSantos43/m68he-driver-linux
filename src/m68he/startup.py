@@ -268,11 +268,12 @@ class LogoSplash(QWidget):
                 self.update()
             animation.valueChanged.connect(update)
             self._sequence.addAnimation(animation)
-        animate('_intro', 0.0, 1.0, 220)
-        self._sequence.addAnimation(QPauseAnimation(250))
-        animate('_expansion', 0.0, 1.0, 550)
-        animate('_logo_opacity', 1.0, 0.0, 220)
-        self._sequence.addAnimation(QPauseAnimation(100))
+        from .themes import motion_duration
+        animate('_intro', 0.0, 1.0, motion_duration(220))
+        self._sequence.addAnimation(QPauseAnimation(motion_duration(250)))
+        animate('_expansion', 0.0, 1.0, motion_duration(550))
+        animate('_logo_opacity', 1.0, 0.0, motion_duration(220))
+        self._sequence.addAnimation(QPauseAnimation(motion_duration(100)))
         self._sequence.finished.connect(self.finished.emit)
 
     def showEvent(self, event):
@@ -280,6 +281,11 @@ class LogoSplash(QWidget):
         self.move(self.screen().availableGeometry().center() - self.rect().center())
         if self._sequence.state() != self._sequence.State.Running:
             self._sequence.start()
+
+    def hideEvent(self, event):
+        if self._sequence.state() == self._sequence.State.Running:
+            self._sequence.stop()
+        super().hideEvent(event)
 
     def paintEvent(self, event):
         from PySide6.QtCore import QRectF

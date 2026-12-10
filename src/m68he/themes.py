@@ -14,6 +14,77 @@ DEFAULT_THEME_ID = "obsidian"
 
 
 @dataclass(frozen=True)
+class DesignTokens:
+    """Compact structural tokens shared across all themes and custom controls."""
+
+    # 4px / 8px spacing rhythm
+    space_1: int = 4
+    space_2: int = 8
+    space_3: int = 12
+    space_4: int = 16
+    space_5: int = 20
+
+    # Standardized dimensions
+    control_height: int = 34
+    icon_button_size: int = 30
+    nav_icon_size: int = 15
+    sidebar_width: int = 260
+    titlebar_height: int = 38
+    header_height: int = 56
+    status_bar_height: int = 34
+
+    # Typography sizes (px)
+    font_page_title: int = 20
+    font_panel_title: int = 14
+    font_body: int = 13
+    font_control: int = 12
+    font_caption: int = 11
+    font_badge: int = 10
+
+    # Motion durations (ms)
+    motion_fast: int = 120
+    motion_medium: int = 200
+    motion_slow: int = 550
+
+
+TOKENS = DesignTokens()
+
+# Semantic profile markers stay deliberately pastel across the four themes.
+PROFILE_CHANGED_BG = "#C7EBD3"
+PROFILE_CHANGED_FG = "#173D26"
+PROFILE_DEFAULT_BG = "#FFF0B3"
+PROFILE_DEFAULT_FG = "#514000"
+
+
+def prefers_reduced_motion() -> bool:
+    """Return True when reduced motion is requested via environment or desktop settings."""
+    env = os.environ.get("M68HE_REDUCED_MOTION", "").strip().lower()
+    if env in ("1", "true", "yes", "on"):
+        return True
+    if env in ("0", "false", "no", "off"):
+        return False
+    gtk_anim = os.environ.get("GTK_ENABLE_ANIMATIONS", "").strip().lower()
+    if gtk_anim in ("0", "false", "no"):
+        return True
+    return False
+
+
+def motion_duration(ms: int) -> int:
+    """Resolve an animation duration in ms respecting reduced motion."""
+    return 0 if prefers_reduced_motion() else max(0, int(ms))
+
+
+def rgba_css(hex_color: str, alpha: float) -> str:
+    """Convert a #RRGGBB theme token to a CSS rgba(...) string."""
+    h = hex_color.lstrip("#")
+    if len(h) == 6:
+        r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+        a = max(0.0, min(1.0, float(alpha)))
+        return f"rgba({r}, {g}, {b}, {a:.2f})"
+    return hex_color
+
+
+@dataclass(frozen=True)
 class ThemeSpec:
     """Design tokens shared between QSS stylesheets and custom QPainter widgets."""
 
@@ -97,6 +168,26 @@ class ThemeSpec:
     @property
     def uses_sidebar_shell(self) -> bool:
         return self.shell_mode in ("ios", "shadcn")
+
+    @property
+    def is_light(self) -> bool:
+        h = self.canvas_bg.lstrip("#")
+        if len(h) != 6:
+            return False
+        r, g, b = int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16)
+        return (0.299 * r + 0.587 * g + 0.114 * b) > 160.0
+
+    @property
+    def control_radius(self) -> int:
+        return 10 if self.shell_mode == "ios" else 8
+
+    @property
+    def popover_radius(self) -> int:
+        return 12 if self.shell_mode == "ios" else 10
+
+    @property
+    def card_radius(self) -> int:
+        return 14 if self.shell_mode == "ios" else 12
 
 
 IOS_SHADCN_SWATCHES: tuple[tuple[str, tuple[int, int, int]], ...] = (

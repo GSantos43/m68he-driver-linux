@@ -420,6 +420,35 @@ def set_main_rgb(transport: HidTransport, setting: MainRgb) -> MainRgb:
     return actual
 
 
+def write_main_rgb_step(
+    transport: HidTransport,
+    setting: MainRgb,
+    brightness: int,
+    *,
+    enter_effect: bool = False,
+) -> None:
+    """Fire-and-forget main RGB brightness step for smooth hardware fade-in without blocking."""
+    b = max(0, min(20, int(brightness)))
+    if setting.effect == CUSTOM_RGB_EFFECT_ID:
+        if enter_effect:
+            transport.write(encode_frame(0x04, 0x02, bytes((CUSTOM_RGB_EFFECT_ID,))))
+        payload = bytes((CUSTOM_RGB_EFFECT_ID, 0, *setting.color, b, 0))
+        transport.write(encode_frame(0x04, 0x01, payload))
+        return
+    if enter_effect:
+        transport.write(encode_frame(0x04, 0x02, bytes((setting.effect,))))
+    stepped = replace(setting, brightness=b)
+    transport.write(encode_frame(0x04, 0x01, stepped.to_bytes()))
+
+
+def resume_main_rgb(transport: HidTransport, setting: MainRgb) -> MainRgb:
+    """Exit volatile RAM live-RGB override (0x08) immediately and restore MainRgb without stalls."""
+    if setting.effect == CUSTOM_RGB_EFFECT_ID:
+        return activate_custom_rgb_mode(transport, setting.brightness)
+    transport.write(encode_frame(0x04, 0x02, bytes((setting.effect,))))
+    return set_main_rgb(transport, setting)
+
+
 def update_live_rgb(
     transport: HidTransport,
     key_colors: Mapping[int, tuple[int, int, int]],

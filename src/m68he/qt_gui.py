@@ -27,8 +27,10 @@ from PySide6.QtWidgets import (
     QHeaderView, QInputDialog, QLabel, QLineEdit, QMainWindow, QMenu,
     QMessageBox, QPlainTextEdit, QProgressBar, QPushButton, QScrollArea,
     QSizePolicy, QSlider, QSpinBox, QStackedWidget, QTableWidget, QTabWidget,
-    QVBoxLayout, QWidget,
+    QVBoxLayout, QWidget, QSystemTrayIcon,
 )
+
+from .actuation import SwitchDepthWidget
 
 from .keymap import (
     KEYCODE_CATEGORIES,
@@ -45,10 +47,12 @@ from .keymap import (
     system_ui_label,
 )
 from .lighting import (
-    BRIGHTNESS_MAX, BRIGHTNESS_MIN, COLOR_INDEX_RANDOM, CUSTOM_EFFECT_ID,
-    MAIN_RGB_EFFECTS, MAX_EDITABLE_EFFECT_ID, PRESET_COLORS, SPEED_MAX,
-    SPEED_MIN, LightingService, effect_name, format_rgb_summary,
-    get_effect_spec, is_editable_record,
+    BRIGHTNESS_MAX, BRIGHTNESS_MIN, COLOR_INDEX_RANDOM, CONNECT_FX_RESUME_S,
+    CONNECT_FX_TOTAL_S, CUSTOM_EFFECT_ID, MAIN_RGB_EFFECTS,
+    MAX_EDITABLE_EFFECT_ID, PRESET_COLORS, SPEED_MAX, SPEED_MIN,
+    LightingService, compute_center_m_key_ids, compute_key_radial_distances,
+    compute_resume_brightness, effect_name, format_rgb_summary,
+    get_effect_spec, is_editable_record, render_connect_wave_frame,
 )
 from .mural import (
     BUILTIN_PRESETS,
@@ -73,12 +77,16 @@ from .protocol import (
     set_key_travel, set_keymaps, set_rapid_trigger,
 )
 from .themes import (
-    IOS_THEME, OBSIDIAN_THEME, THEMES, ThemeSpec, get_theme,
-    load_saved_theme_id, load_theme_qss, save_theme_id,
+    IOS_THEME, OBSIDIAN_THEME, THEMES, TOKENS, ThemeSpec, get_theme,
+    load_saved_theme_id, load_theme_qss, motion_duration, prefers_reduced_motion,
+    save_theme_id,
 )
 from .transport import DeviceInfo, HidTransport, find_devices
 from .widgets import (
+    AnimatedTabWidget,
+    ConnectionRequiredOverlay,
     FluidBackgroundWidget,
+    FluidConnectionButton,
     KeycapPaletteTile,
     MIME_KEYCODE,
     MuralCanvasWidget,
@@ -541,13 +549,15 @@ def panel(title: str, description: str = "", badge: tuple[str, str] | None = Non
 
 
 def page(title: str) -> tuple[QWidget, QVBoxLayout]:
-    widget = QWidget()
+    from .profile_background import ProfileBackgroundPage
+    widget = ProfileBackgroundPage()
     box = QVBoxLayout(widget)
-    box.setContentsMargins(20, 10, 20, 20)
-    box.setSpacing(14)
+    box.setContentsMargins(TOKENS.space_4, TOKENS.space_2, TOKENS.space_4, TOKENS.space_4)
+    box.setSpacing(TOKENS.space_3)
     heading = QLabel(title)
     heading.setProperty("role", "page-title")
     box.addWidget(heading)
+    widget._page_title_label = heading  # type: ignore[attr-defined]
     return widget, box
 
 
@@ -574,7 +584,7 @@ class ToggleSwitch(QAbstractButton):
         self._theme = theme
         self._progress = 1.0 if checked else 0.0
         self._anim = QVariantAnimation(self)
-        self._anim.setDuration(170)
+        self._anim.setDuration(motion_duration(TOKENS.motion_fast))
         self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
         self._anim.valueChanged.connect(self._on_anim_value)
         self.setCheckable(True)
@@ -588,7 +598,7 @@ class ToggleSwitch(QAbstractButton):
         self.update()
 
     def _animate_to(self, target: float) -> None:
-        if not self.isVisible():
+        if not self.isVisible() or prefers_reduced_motion():
             self._anim.stop()
             self._progress = target
             self.update()
@@ -855,7 +865,7 @@ class AnimatedStackedWidget(QStackedWidget):
         super().__init__(parent)
         self._overlay = _PageTransitionOverlay(self)
         self._anim = QVariantAnimation(self)
-        self._anim.setDuration(240)
+        self._anim.setDuration(motion_duration(TOKENS.motion_medium))
         self._anim.setStartValue(0.0)
         self._anim.setEndValue(1.0)
         self._anim.setEasingCurve(QEasingCurve.Type.Linear)
@@ -882,6 +892,7 @@ class AnimatedStackedWidget(QStackedWidget):
             return
         if (
             not animate
+            or prefers_reduced_motion()
             or current is None
             or not self.isVisible()
             or self.width() <= 10
@@ -1064,116 +1075,6 @@ class CustomTitleBar(QFrame):
             event.accept()
             return
         super().mouseDoubleClickEvent(event)
-
-
-class SwitchDepthWidget(QWidget):
-    """Interactive vector illustration of Hall-effect switch actuation depth."""
-
-    def __init__(self, parent: QWidget | None = None, theme: ThemeSpec = OBSIDIAN_THEME) -> None:
-        super().__init__(parent)
-        self._theme = theme
-        self._mm = 2.00
-        self._target_mm = 2.00
-        self._active = False
-        self._anim = QVariantAnimation(self)
-        self._anim.setDuration(130)
-        self._anim.setEasingCurve(QEasingCurve.Type.OutCubic)
-        self._anim.valueChanged.connect(self._on_depth_step)
-        self.setFixedHeight(86)
-        self.setMinimumWidth(140)
-
-    def _on_depth_step(self, val: object) -> None:
-        self._mm = float(val)
-        self.update()
-
-    def set_theme(self, theme: ThemeSpec) -> None:
-        self._theme = theme
-        self.update()
-
-    def set_depth(self, mm: float, active: bool = True) -> None:
-        target = max(0.10, min(3.40, mm))
-        self._active = active
-        if not self.isVisible() or abs(self._mm - target) < 0.02:
-            self._anim.stop()
-            self._mm = target
-            self._target_mm = target
-            self.update()
-            return
-        if abs(self._target_mm - target) < 0.001 and self._anim.state() == QVariantAnimation.State.Running:
-            return
-        self._target_mm = target
-        self._anim.stop()
-        self._anim.setStartValue(self._mm)
-        self._anim.setEndValue(target)
-        self._anim.start()
-
-    def paintEvent(self, _event) -> None:
-        p = QPainter(self)
-        p.setRenderHint(QPainter.RenderHint.Antialiasing)
-        w, h = self.width(), self.height()
-        t = self._theme
-
-        p.setPen(QPen(QColor(t.viz_border), 1.0))
-        p.setBrush(QColor(t.viz_bg))
-        p.drawRoundedRect(QRectF(0.5, 0.5, w - 1.0, h - 1.0), 10.0, 10.0)
-
-        ratio = (self._mm - 0.10) / 3.30
-        travel_top = 15.0
-        travel_bottom = h - 15.0
-        actuation_y = travel_top + ratio * (travel_bottom - travel_top)
-
-        # Left side: stylized magnetic switch cross-section
-        cx = max(46.0, w * 0.28)
-        p.setPen(QPen(QColor(t.viz_housing_border), 1.2))
-        p.setBrush(QColor(t.viz_housing_bg))
-        p.drawRoundedRect(QRectF(cx - 24, 28, 48, h - 38), 6.0, 6.0)
-
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(t.viz_ruler_bg))
-        p.drawRoundedRect(QRectF(cx - 15, h - 17, 30, 6), 2.5, 2.5)
-
-        stem_offset = ratio * 15.0
-        p.setPen(QPen(QColor(t.viz_stem_border if self._active else t.border_color), 1.1))
-        p.setBrush(QColor(t.viz_stem_active_bg if self._active else t.viz_stem_idle_bg))
-        p.drawRoundedRect(QRectF(cx - 19, 8 + stem_offset, 38, 13), 4.0, 4.0)
-        p.drawRect(QRectF(cx - 6, 21 + stem_offset, 12, 20))
-
-        accent_col = QColor(t.accent if self._active else t.text_muted)
-        p.setBrush(accent_col)
-        p.drawRoundedRect(QRectF(cx - 4.5, 37 + stem_offset, 9, 5), 2.0, 2.0)
-
-        # Vertical depth ruler on right side
-        rx = w - 50.0
-        p.setPen(QPen(accent_col, 1.6, Qt.PenStyle.DashLine))
-        p.drawLine(QPointF(cx + 30, actuation_y), QPointF(rx - 5, actuation_y))
-
-        p.setPen(QPen(QColor(t.viz_ruler_bg), 2.0))
-        p.drawLine(QPointF(rx, travel_top), QPointF(rx, travel_bottom))
-        p.setPen(QPen(accent_col, 2.4))
-        p.drawLine(QPointF(rx, travel_top), QPointF(rx, actuation_y))
-
-        p.setPen(Qt.PenStyle.NoPen)
-        p.setBrush(QColor(t.text_primary if self._active else t.text_muted))
-        p.drawEllipse(QPointF(rx, actuation_y), 4.0, 4.0)
-
-        font = QFont(self.font())
-        font.setPointSize(8)
-        font.setBold(True)
-        p.setFont(font)
-        p.setPen(QColor(t.text_muted))
-        p.drawText(QRectF(rx + 8, travel_top - 7, 38, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "0.10")
-        p.drawText(QRectF(rx + 8, travel_bottom - 7, 38, 14), Qt.AlignmentFlag.AlignLeft | Qt.AlignmentFlag.AlignVCenter, "3.40")
-
-        font.setPointSize(10)
-        p.setFont(font)
-        p.setPen(accent_col)
-        lbl_y = max(4.0, min(h - 20.0, actuation_y + (5.0 if ratio < 0.3 else -19.0)))
-        p.drawText(
-            QRectF(cx + 30, lbl_y, max(40.0, rx - cx - 38), 16),
-            Qt.AlignmentFlag.AlignRight | Qt.AlignmentFlag.AlignVCenter,
-            f"{self._mm:.2f} mm",
-        )
-        p.end()
 
 
 class ThemeMockupPreview(QWidget):
@@ -1748,6 +1649,7 @@ class KeycapButton(QPushButton):
         self.label_text = label
         self.base_label_text = label
         self.layer_override_dirty = False
+        self.profile_modified = False
         self._theme = theme
         self.mode: KeyboardViewMode = KeyboardViewMode.PARAMETERS
         self.is_selected = False
@@ -1929,6 +1831,13 @@ class KeycapButton(QPushButton):
             border = QColor(t.accent)
             border_w = 1.8
             text_col = QColor(t.key_text)
+        elif self.profile_modified:
+            from .themes import PROFILE_CHANGED_BG, PROFILE_CHANGED_FG
+            bg_top = QColor(PROFILE_CHANGED_BG)
+            bg_bot = QColor(PROFILE_CHANGED_BG).darker(105)
+            border = QColor(PROFILE_CHANGED_FG if effective_selected else PROFILE_CHANGED_BG).darker(120)
+            border_w = 1.8 if effective_selected else 1.0
+            text_col = QColor(PROFILE_CHANGED_FG)
         elif effective_selected:
             bg_top = QColor(t.key_selected_top)
             bg_bot = QColor(t.key_selected_bot)
@@ -2088,6 +1997,7 @@ class KeyboardView(QFrame):
 
     selection_changed = Signal(list)
     custom_keys_painted = Signal(list)
+    custom_paint_finished = Signal()
     keycode_dropped = Signal(int, int)  # (key_id, keycode_u32)
 
     def __init__(self, theme: ThemeSpec = OBSIDIAN_THEME) -> None:
@@ -2174,7 +2084,8 @@ class KeyboardView(QFrame):
 
     def set_mode(self, mode: KeyboardViewMode) -> None:
         """Switch KeyboardView cleanly to a screen-specific visual and interaction mode."""
-        self._cancel_active_drag()
+        if mode != self._mode:
+            self._cancel_active_drag()
         self._mode = mode
         self._show_indicators = mode == KeyboardViewMode.PARAMETERS
         self._rgb_preview_enabled = mode in (KeyboardViewMode.RGB_EFFECT, KeyboardViewMode.RGB_CUSTOM)
@@ -2237,6 +2148,21 @@ class KeyboardView(QFrame):
         for _, button in self.keys:
             button.set_theme(theme)
         self.update()
+
+    def showEvent(self, event) -> None:  # type: ignore[override]
+        super().showEvent(event)
+        if (
+            self._mode == KeyboardViewMode.RGB_EFFECT
+            and self._rgb_effect not in (0, CUSTOM_EFFECT_ID)
+            and not self._rgb_timer.isActive()
+        ):
+            self._rgb_timer.start(55)
+
+    def hideEvent(self, event) -> None:  # type: ignore[override]
+        self._rgb_timer.stop()
+        self._live_anim_timer.stop()
+        self._cancel_active_drag()
+        super().hideEvent(event)
 
     def _apply_mural_visuals(self) -> None:
         if self._mode != KeyboardViewMode.MURAL:
@@ -2698,7 +2624,10 @@ class KeyboardView(QFrame):
         if self._drag_origin is None:
             return
         if self._mode == KeyboardViewMode.RGB_CUSTOM:
+            had_paint = bool(self._painted_in_drag)
             self._cancel_active_drag()
+            if had_paint:
+                self.custom_paint_finished.emit()
             return
         was_dragging = self._is_dragging
         start_key = self._drag_start_key
@@ -2900,8 +2829,30 @@ class LocalKeyTester(QPlainTextEdit):
 class HidWorker(QObject):
     """Dedicated background HID thread with single-op arbitration, epochs, and lighting control."""
 
+    saved_profile_done = Signal(str, object, str)
+    saved_profile_progress = Signal(str, int, int)
+
+    @Slot(str, object, list)
+    def saved_profile_operation(self, operation, payload, key_ids):
+        from .saved_profiles import capture, apply
+        try:
+            if not self.transport:
+                raise ValueError("Teclado desconectado.")
+            if self._connect_fx_active:
+                self._stop_connect_fx(restore=True, emit_done=False)
+            if operation == "capture":
+                result = capture(self.transport, key_ids, progress=self.saved_profile_progress.emit)
+            else:
+                apply(self.transport, payload, key_ids, progress=self.saved_profile_progress.emit)
+                result = None
+        except (OSError, ValueError, TimeoutError, KeyError, TypeError) as exc:
+            self.saved_profile_done.emit(operation, None, str(exc))
+        else:
+            self.saved_profile_done.emit(operation, result, "")
+
     report_logged = Signal(str, bytes)
     connected = Signal(int, object, object, str, object)  # (epoch, dev, model, firmware_hex, DeviceFeatures)
+    connect_fx_finished = Signal(int)  # (epoch)
     connect_failed = Signal(str)
     disconnected = Signal(str)
     connection_lost = Signal(str)
@@ -2956,6 +2907,18 @@ class HidWorker(QObject):
         self._mural_pending_frame: tuple[int, dict[int, tuple[int, int, int]], float] | None = None
         self._mural_dropped_pending: int = 0
         self._mural_flush_scheduled: bool = False
+        # Non-blocking connection handshake RGB wave (volatile RAM 0x08/0x02 & 0x08/0x01)
+        self._connect_fx_timer: QTimer | None = None
+        self._connect_fx_active: bool = False
+        self._connect_fx_epoch: int = 0
+        self._connect_fx_start_ts: float = 0.0
+        self._connect_fx_saved_main: MainRgb | None = None
+        self._connect_fx_distances: dict[int, float] = {}
+        self._connect_fx_m_keys: frozenset[int] = frozenset()
+        self._connect_fx_last_uniform: tuple[int, int, int] | None = None
+        self._connect_fx_last_map: dict[int, tuple[int, int, int]] | None = None
+        self._connect_fx_resuming: bool = False
+        self._connect_fx_last_brightness: int | None = None
 
     def submit_mural_frame(
         self,
@@ -2985,13 +2948,16 @@ class HidWorker(QObject):
         self.report_logged.emit(direction, report)
 
     def _restore_main_rgb_best_effort(self, saved: MainRgb | None) -> None:
-        if not self.transport or saved is None:
+        if not self.transport:
             return
+        target = saved
+        if target is None:
+            try:
+                target = self.lighting.read_main_rgb()
+            except (OSError, ValueError, TimeoutError):
+                return
         try:
-            if saved.effect == CUSTOM_EFFECT_ID:
-                self.lighting.activate_custom_mode(saved.brightness)
-            else:
-                self.lighting.apply_main_rgb(saved)
+            self.lighting.resume_main_rgb(target)
         except (OSError, ValueError, TimeoutError):
             pass
 
@@ -3010,7 +2976,117 @@ class HidWorker(QObject):
         if was_active:
             self.mural_state_changed.emit(False, "Mural parado — iluminação anterior restaurada.")
 
+    def _stop_connect_fx(self, *, restore: bool, emit_done: bool = True) -> None:
+        if self._connect_fx_timer is not None:
+            self._connect_fx_timer.stop()
+        was_active = self._connect_fx_active
+        saved = self._connect_fx_saved_main
+        epoch = self._connect_fx_epoch
+        self._connect_fx_active = False
+        self._connect_fx_saved_main = None
+        self._connect_fx_last_uniform = None
+        self._connect_fx_last_map = None
+        self._connect_fx_resuming = False
+        self._connect_fx_last_brightness = None
+        if was_active and restore:
+            self._restore_main_rgb_best_effort(saved)
+        if was_active and emit_done:
+            self.connect_fx_finished.emit(epoch)
+
+    def _start_connect_fx(self, epoch: int, model: int, saved_main: MainRgb | None) -> None:
+        self._stop_connect_fx(restore=False, emit_done=False)
+        if not self.transport or prefers_reduced_motion():
+            self.connect_fx_finished.emit(epoch)
+            return
+        if self._connect_fx_timer is None:
+            self._connect_fx_timer = QTimer(self)
+            self._connect_fx_timer.setInterval(30)
+            self._connect_fx_timer.setTimerType(Qt.TimerType.PreciseTimer)
+            self._connect_fx_timer.timeout.connect(self._tick_connect_fx)
+        layout_items = self._layout_items_for_model(model)
+        self._connect_fx_distances = compute_key_radial_distances(layout_items)
+        self._connect_fx_m_keys = compute_center_m_key_ids(layout_items)
+        self._connect_fx_active = True
+        self._connect_fx_epoch = epoch
+        self._connect_fx_saved_main = saved_main
+        self._connect_fx_start_ts = time.monotonic()
+        self._connect_fx_last_uniform = None
+        self._connect_fx_last_map = None
+        self._connect_fx_resuming = False
+        self._connect_fx_last_brightness = None
+        try:
+            self.lighting.stream_uniform_rgb((0, 0, 0))
+            self._connect_fx_last_uniform = (0, 0, 0)
+        except OSError as exc:
+            self._drop_transport()
+            self.connection_lost.emit(str(exc))
+            return
+        except (ValueError, TimeoutError):
+            self._stop_connect_fx(restore=True, emit_done=True)
+            return
+        self._connect_fx_timer.start()
+
+    def _tick_connect_fx(self) -> None:
+        if not self._connect_fx_active or not self.transport:
+            self._stop_connect_fx(restore=False, emit_done=True)
+            return
+        elapsed = time.monotonic() - self._connect_fx_start_ts
+        uniform, per_key = render_connect_wave_frame(
+            self._connect_fx_distances, elapsed, self._connect_fx_m_keys
+        )
+        if uniform is None and per_key is None:
+            saved = self._connect_fx_saved_main
+            # Phase 5: Immediately resume normal RGB animation and fade its brightness in (0 -> saved.brightness)
+            if saved is not None and saved.effect != 0 and saved.brightness >= 1:
+                t_resume = elapsed - CONNECT_FX_TOTAL_S
+                if t_resume < CONNECT_FX_RESUME_S:
+                    progress = max(0.0, min(1.0, t_resume / CONNECT_FX_RESUME_S))
+                    first_step = not self._connect_fx_resuming
+                    step_b = 0 if first_step else compute_resume_brightness(saved.brightness, progress)
+                    self._connect_fx_resuming = True
+                    if first_step or step_b != self._connect_fx_last_brightness:
+                        try:
+                            self.lighting.stream_main_rgb_step(
+                                saved, step_b, enter_effect=first_step
+                            )
+                            self._connect_fx_last_brightness = step_b
+                        except OSError as exc:
+                            self._drop_transport()
+                            self.connection_lost.emit(str(exc))
+                        except (ValueError, TimeoutError):
+                            self._stop_connect_fx(restore=True, emit_done=True)
+                    return
+                if self._connect_fx_last_brightness != saved.brightness:
+                    try:
+                        self.lighting.stream_main_rgb_step(
+                            saved,
+                            saved.brightness,
+                            enter_effect=not self._connect_fx_resuming,
+                        )
+                    except (OSError, ValueError, TimeoutError):
+                        pass
+                self._stop_connect_fx(restore=False, emit_done=True)
+                return
+            self._stop_connect_fx(restore=True, emit_done=True)
+            return
+        try:
+            if uniform is not None:
+                if uniform != self._connect_fx_last_uniform:
+                    self.lighting.stream_uniform_rgb(uniform)
+                    self._connect_fx_last_uniform = uniform
+                    self._connect_fx_last_map = None
+            elif per_key is not None and per_key != self._connect_fx_last_map:
+                self.lighting.stream_live_rgb(per_key)
+                self._connect_fx_last_map = dict(per_key)
+                self._connect_fx_last_uniform = None
+        except OSError as exc:
+            self._drop_transport()
+            self.connection_lost.emit(str(exc))
+        except (ValueError, TimeoutError):
+            self._stop_connect_fx(restore=True, emit_done=True)
+
     def _drop_transport(self) -> None:
+        self._stop_connect_fx(restore=False, emit_done=False)
         self._spotlight_active = False
         self._spotlight_saved_main = None
         self._spotlight_lit.clear()
@@ -3031,10 +3107,14 @@ class HidWorker(QObject):
         if not self.transport:
             self.mural_state_changed.emit(False, "Teclado desconectado.")
             return
-        # Stop spotlight first without losing saved baseline
+        # Stop connect wave / spotlight first without losing saved baseline
         saved_main: MainRgb | None = None
+        if self._connect_fx_active:
+            saved_main = self._connect_fx_saved_main
+            self._stop_connect_fx(restore=False, emit_done=True)
         if self._spotlight_active:
-            saved_main = self._spotlight_saved_main
+            if saved_main is None:
+                saved_main = self._spotlight_saved_main
             self._spotlight_active = False
             self._spotlight_saved_main = None
             self._spotlight_lit.clear()
@@ -3094,8 +3174,8 @@ class HidWorker(QObject):
 
     @Slot(list, list)
     def set_physical_spotlight(self, selected_ids: list[int], all_key_ids: list[int]) -> None:
-        """Stream volatile RAM spotlight via 0x08/0x01 (skipped while Mural owns lighting)."""
-        if not self.transport or self._mural_active:
+        """Stream volatile RAM spotlight via 0x08/0x01 (skipped while Mural or connect wave owns lighting)."""
+        if not self.transport or self._mural_active or self._connect_fx_active:
             return
         if not selected_ids:
             self.clear_physical_spotlight()
@@ -3134,6 +3214,8 @@ class HidWorker(QObject):
         if not self.transport:
             self.rgb_error.emit(epoch, "write", "Teclado desconectado.")
             return
+        if self._connect_fx_active:
+            self._stop_connect_fx(restore=False, emit_done=True)
         if self._mural_active:
             self._stop_mural_internal(restore=False)
         if self._spotlight_active:
@@ -3172,6 +3254,8 @@ class HidWorker(QObject):
             return
         if not key_colors:
             return
+        if self._connect_fx_active:
+            self._stop_connect_fx(restore=False, emit_done=True)
         if self._mural_active:
             self._stop_mural_internal(restore=False)
         try:
@@ -3224,13 +3308,15 @@ class HidWorker(QObject):
         else:
             self.keymap_loaded.emit(epoch, layer, system, codes)
 
-    def _layout_key_ids_for_model(self, model: int | None = None) -> list[int]:
+    def _layout_items_for_model(self, model: int | None = None) -> list[dict]:
         code = model if model in MODEL_NAMES else self._model_code
         if code not in MODEL_NAMES:
             code = 0x110000000064
         _, filename, _ = MODEL_NAMES[code]
-        layout = json.loads(resources.files("m68he").joinpath(filename).read_text("utf-8"))
-        return [int(k["id"]) for k in layout]
+        return json.loads(resources.files("m68he").joinpath(filename).read_text("utf-8"))
+
+    def _layout_key_ids_for_model(self, model: int | None = None) -> list[int]:
+        return [int(k["id"]) for k in self._layout_items_for_model(model)]
 
     @Slot(int, int, bool)
     def switch_profile(self, epoch: int, profile_id: int, enter_custom: bool = False) -> None:
@@ -3238,6 +3324,8 @@ class HidWorker(QObject):
         if not self.transport:
             self.profile_error.emit(epoch, "Teclado desconectado.")
             return
+        if self._connect_fx_active:
+            self._stop_connect_fx(restore=False, emit_done=True)
         if self._mural_active:
             self._stop_mural_internal(restore=False)
         if self._spotlight_active:
@@ -3314,8 +3402,12 @@ class HidWorker(QObject):
             else:
                 self.custom_rgb_loaded.emit(epoch, custom_colors)
 
+        # Play volatile RAM emerald center-out handshake wave, then restore saved lighting.
+        self._start_connect_fx(epoch, model, setting)
+
     @Slot()
     def disconnect_device(self) -> None:
+        self._stop_connect_fx(restore=True, emit_done=False)
         self._stop_mural_internal(restore=True)
         self.clear_physical_spotlight()
         self._drop_transport()
@@ -3323,6 +3415,7 @@ class HidWorker(QObject):
 
     @Slot()
     def shutdown(self) -> None:
+        self._stop_connect_fx(restore=True, emit_done=False)
         self._stop_mural_internal(restore=True)
         self.clear_physical_spotlight()
         self._drop_transport()
@@ -3332,6 +3425,8 @@ class HidWorker(QObject):
         if not self.transport:
             self.rgb_error.emit(epoch, "read", "Teclado desconectado.")
             return
+        if self._connect_fx_active:
+            self._stop_connect_fx(restore=True, emit_done=True)
         if self._mural_active:
             self._stop_mural_internal(restore=False)
         if self._spotlight_active:
@@ -3363,6 +3458,8 @@ class HidWorker(QObject):
         if not self.transport:
             self.rgb_error.emit(epoch, "write", "Teclado desconectado.")
             return
+        if self._connect_fx_active:
+            self._stop_connect_fx(restore=False, emit_done=True)
         if self._mural_active:
             self._stop_mural_internal(restore=False)
         if self._spotlight_active:
@@ -3396,6 +3493,8 @@ class HidWorker(QObject):
         if not self.transport:
             self.bulk_finished.emit(0, len(key_ids), "Teclado desconectado.")
             return
+        if self._connect_fx_active:
+            self._stop_connect_fx(restore=True, emit_done=False)
         total = len(key_ids)
         read_ok = 0
         try:
@@ -3504,6 +3603,7 @@ class WelcomePointerForwarder(QObject):
 
 
 class MainWindow(QMainWindow):
+    _req_saved_profile = Signal(str, object, list)
     _req_connect = Signal(int, object)
     _req_disconnect = Signal()
     _req_read_rgb = Signal(int)
@@ -3588,10 +3688,15 @@ class MainWindow(QMainWindow):
         self._nav_history: list[str] = []
         self._nav_index: int = -1
         self._sidebar_collapsed = False
-        self._sidebar_full_width = 268
+        self._sidebar_full_width = TOKENS.sidebar_width
         self._sidebar_anim = QVariantAnimation(self)
-        self._sidebar_anim.setDuration(180)
+        self._sidebar_anim.setDuration(motion_duration(TOKENS.motion_medium))
         self._sidebar_anim.setEasingCurve(QEasingCurve.Type.OutCubic)
+        self._page_title_labels: list[QLabel] = []
+        self._drawer_chevrons: list[QLabel] = []
+        self._animated_tabs: list[AnimatedTabWidget] = []
+        self._connect_modal: ConnectionRequiredOverlay | None = None
+        self._connect_gated_widgets: dict[QWidget, tuple[str, bool]] = {}
         self._theme_menu_actions: dict[str, QAction] = {}
         self._resize_margin = 6
         self._edge_cursor_active = False
@@ -3631,6 +3736,16 @@ class MainWindow(QMainWindow):
         self._custom_paint_timer.timeout.connect(self._flush_custom_rgb_writes)
 
         # Onboard profiles state (0x90/0x00 read, 0x10/0x00 switch: 0=Fn+X, 1=Fn+C, 2=Fn+V)
+        self._saved_profile_pending = None
+        self._profile_loading = None
+        self._saved_profile_active = None
+        self._saved_profile_selected = None
+        self._saved_profile_selects = []
+        self._layout_status_labels = []
+        self._detected_input_layout = None
+        self._layout_auto_attempt = None
+        self._layout_connection_generation = 0
+        self._profile_background_config = {"kind": "none", "reduced_motion": False}
         self._active_profile: int | None = None
         self._profile_busy: bool = False
         self._profile_cards: dict[int, tuple[QFrame, QLabel, QPushButton]] = {}
@@ -3684,6 +3799,7 @@ class MainWindow(QMainWindow):
         self.scan_timer.timeout.connect(self._scan_if_disconnected)
         self.scan_timer.start()
         self._welcome_restore_scheduled = False
+        self._setup_background_service()
 
     def _setup_hid_worker(self) -> None:
         self._hid_thread = QThread(self)
@@ -3700,6 +3816,9 @@ class MainWindow(QMainWindow):
         self._req_read_keymap.connect(self._worker.read_keymap_layer)
         self._req_write_keymap.connect(self._worker.write_keymap_entries)
         self._req_reset_keymap.connect(self._worker.reset_keymap)
+        self._req_saved_profile.connect(self._worker.saved_profile_operation)
+        self._worker.saved_profile_done.connect(self._saved_profile_finished)
+        self._worker.saved_profile_progress.connect(self._saved_profile_progress)
         self._req_switch_profile.connect(self._worker.switch_profile)
         self._req_start_mural.connect(self._worker.start_mural)
         self._req_stop_mural.connect(self._worker.stop_mural)
@@ -3712,6 +3831,7 @@ class MainWindow(QMainWindow):
 
         self._worker.report_logged.connect(self._on_report)
         self._worker.connected.connect(self._on_worker_connected)
+        self._worker.connect_fx_finished.connect(self._on_connect_fx_finished)
         self._worker.connect_failed.connect(self._on_worker_connect_failed)
         self._worker.disconnected.connect(self._on_worker_disconnected)
         self._worker.connection_lost.connect(self._on_worker_connection_lost)
@@ -3737,9 +3857,36 @@ class MainWindow(QMainWindow):
         self._worker.rapid_saved.connect(self._on_rapid_saved)
 
         self._hid_thread.start()
+        self._input_layout_timer = QTimer(self)
+        self._input_layout_timer.setInterval(1000)
+        self._input_layout_timer.timeout.connect(self._poll_input_layout)
+        self._input_layout_timer.start()
+        QTimer.singleShot(0, lambda: self._poll_input_layout(force=True))
+
+    def _setup_background_service(self):
+        self._quitting = False
+        from .profile_shortcuts import GlobalProfileShortcuts
+        self._global_shortcuts = GlobalProfileShortcuts(self)
+        self._global_shortcuts.activated.connect(self._activate_profile_shortcut)
+        self._global_shortcuts.configure(self._saved_profiles.values())
+        self._tray = QSystemTrayIcon(load_app_icon(), self)
+        self._tray.setToolTip('M68 HE Control')
+        self._tray_menu = QMenu(self)
+        self._tray_menu.addAction('Open M68HE', self._open_from_tray)
+        self._tray_menu.addSeparator()
+        self._tray_menu.addAction('Quit', self._quit_from_tray)
+        self._tray.setContextMenu(self._tray_menu)
+        self._tray.activated.connect(self._tray_activated)
+        self._tray.show()
+        if self._global_shortcuts.errors:
+            self.statusBar().showMessage('; '.join(self._global_shortcuts.errors))
+
 
     def _build(self) -> None:
-        root = QFrame()
+        from .profile_background import ProfileBackgroundPage
+        root = ProfileBackgroundPage(global_canvas=True)
+        root.set_theme(self._theme)
+        root.set_animation_enabled(False)
         root.setObjectName("window-shell")
         self._window_shell = root
         self.setCentralWidget(root)
@@ -3773,6 +3920,7 @@ class MainWindow(QMainWindow):
         wb_lay.setContentsMargins(0, 0, 0, 0)
         wb_lay.setSpacing(0)
         self._root_mode_stack.addWidget(self._workbench_shell)
+        self._root_mode_stack.currentChanged.connect(lambda index: root.set_animation_enabled(index == self._root_mode_stack.indexOf(self._workbench_shell)))
         root_layout.addWidget(self._root_mode_stack, 1)
 
         # ── Top Bar (Obsidian full-width topbar; hidden in iOS/Shadcn shell mode) ──
@@ -3841,82 +3989,120 @@ class MainWindow(QMainWindow):
         self.sidebar = sidebar
         self._sidebar_anim.valueChanged.connect(self._on_sidebar_anim_step)
         self._sidebar_anim.finished.connect(self._on_sidebar_anim_done)
-        side = QVBoxLayout(sidebar)
-        side.setContentsMargins(12, 12, 12, 12)
-        side.setSpacing(4)
+        # Keep drawer content at its natural height; scroll instead of overlapping
+        # the device card and selectors on shorter windows.
+        sidebar_scroll = QScrollArea(sidebar)
+        sidebar_scroll.setWidgetResizable(True)
+        sidebar_scroll.setFrameShape(QFrame.Shape.NoFrame)
+        sidebar_scroll.setHorizontalScrollBarPolicy(Qt.ScrollBarPolicy.ScrollBarAlwaysOff)
+        sidebar_scroll.setStyleSheet("QScrollArea { background: transparent; border: none; }")
+        sidebar_content = QWidget()
+        sidebar_scroll.setWidget(sidebar_content)
+        sidebar_outer = QVBoxLayout(sidebar)
+        sidebar_outer.setContentsMargins(0, 0, 0, 0)
+        sidebar_outer.setSpacing(0)
 
-        # 1) iOS Drawer Header (matches Figma 'Dispositivo conectado' + 'Configuração a bordo 1 ↕')
-        self.ios_sidebar_header = QWidget()
-        ios_sh = QVBoxLayout(self.ios_sidebar_header)
-        ios_sh.setContentsMargins(2, 6, 2, 4)
-        ios_sh.setSpacing(6)
-
-        self.ios_device_button = QPushButton()
-        self.ios_device_button.setObjectName("ios-device-btn")
-        self.ios_device_button.setFixedHeight(86)
-        self.ios_device_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.ios_device_button.setToolTip("Clique para conectar ou desconectar o M68 HE")
-        self.ios_device_button.clicked.connect(self.toggle_connection)
-        ios_dev_lay = QVBoxLayout(self.ios_device_button)
-        ios_dev_lay.setContentsMargins(8, 4, 8, 4)
-        ios_dev_lay.setSpacing(3)
-        self.ios_device_title = QLabel("M68 HE")
-        self.ios_device_title.setProperty("role", "ios-device-title")
-        ios_dev_lay.addWidget(self.ios_device_title)
-        self.ios_device_status = QLabel("●  Sem teclado")
-        self.ios_device_status.setStyleSheet("color: #8E8E93; font-size: 12px;")
-        ios_dev_lay.addWidget(self.ios_device_status)
-        self.ios_device_layout = QLabel("ISO pt-BR · 69 teclas")
-        self.ios_device_layout.setProperty("role", "ios-device-layout")
-        ios_dev_lay.addWidget(self.ios_device_layout)
-        ios_sh.addWidget(self.ios_device_button)
-
-        self.ios_profile_button = QPushButton("Configuração a bordo 1  ↕")
-        self.ios_profile_button.setObjectName("ios-profile-btn")
-        self.ios_profile_button.setCursor(Qt.CursorShape.PointingHandCursor)
-        self.ios_profile_button.clicked.connect(lambda: self._open_profile_quick_menu(self.ios_profile_button))
-        ios_sh.addWidget(self.ios_profile_button)
-
-        side.addWidget(self.ios_sidebar_header)
-
-        # 1b) Shadcn Drawer Header (matches Figma 'M68 Control' logo + bordered device card + profile select)
-        self.shadcn_sidebar_header = QWidget()
-        sh_lay = QVBoxLayout(self.shadcn_sidebar_header)
-        sh_lay.setContentsMargins(2, 4, 2, 4)
-        sh_lay.setSpacing(10)
-
-        brand_row = QHBoxLayout()
-        brand_row.setContentsMargins(6, 4, 6, 2)
+        # Unified 56px brand header pinned at top of sidebar (aligns seamlessly with ios-header)
+        self.shadcn_brand_header = QFrame(sidebar)
+        self.shadcn_brand_header.setObjectName("sidebar-brand-header")
+        self.shadcn_brand_header.setFixedHeight(TOKENS.header_height)
+        brand_row = QHBoxLayout(self.shadcn_brand_header)
+        brand_row.setContentsMargins(14, 0, 14, 0)
         brand_row.setSpacing(10)
         self.shadcn_logo_lbl = QLabel()
-        self.shadcn_logo_lbl.setFixedSize(28, 26)
+        self.shadcn_logo_lbl.setFixedSize(26, 24)
         self.shadcn_logo_lbl.setPixmap(make_m68_logo_pixmap(self._theme.logo_color, 24))
-        brand_row.addWidget(self.shadcn_logo_lbl)
+        brand_row.addWidget(self.shadcn_logo_lbl, 0, Qt.AlignmentFlag.AlignVCenter)
         brand_txt_col = QVBoxLayout()
         brand_txt_col.setContentsMargins(0, 0, 0, 0)
         brand_txt_col.setSpacing(1)
+        brand_txt_col.addStretch(1)
         sh_title = QLabel("M68 Control")
         sh_title.setProperty("role", "shadcn-brand-name")
         sh_sub = QLabel("Precisão em cada tecla.")
         sh_sub.setProperty("role", "shadcn-brand-sub")
         brand_txt_col.addWidget(sh_title)
         brand_txt_col.addWidget(sh_sub)
+        brand_txt_col.addStretch(1)
         brand_row.addLayout(brand_txt_col, 1)
-        sh_lay.addLayout(brand_row)
+        sidebar_outer.addWidget(self.shadcn_brand_header)
 
-        sh_div = QFrame()
-        sh_div.setProperty("role", "divider")
-        sh_lay.addWidget(sh_div)
+        sidebar_outer.addWidget(sidebar_scroll, 1)
+        side = QVBoxLayout(sidebar_content)
+        side.setSizeConstraint(QVBoxLayout.SizeConstraint.SetMinimumSize)
+        side.setContentsMargins(12, 12, 12, 12)
+        side.setSpacing(4)
 
-        self.shadcn_device_button = QPushButton()
+        # 1) iOS Drawer Header (aligned device card + uniform 34px onboard/local selectors)
+        from .profile_controls import _chevron_pixmap
+        self.ios_sidebar_header = QWidget()
+        ios_sh = QVBoxLayout(self.ios_sidebar_header)
+        ios_sh.setContentsMargins(0, TOKENS.space_1, 0, TOKENS.space_2)
+        ios_sh.setSpacing(10)
+
+        self.ios_device_button = FluidConnectionButton(theme=self._theme)
+        self.ios_device_button.setObjectName("ios-device-btn")
+        self.ios_device_button.setFixedHeight(74)
+        self.ios_device_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.ios_device_button.setToolTip("Clique para conectar ou desconectar o M68 HE")
+        self.ios_device_button.clicked.connect(self.toggle_connection)
+        ios_dev_lay = QVBoxLayout(self.ios_device_button)
+        ios_dev_lay.setContentsMargins(TOKENS.space_2, TOKENS.space_1, TOKENS.space_2, TOKENS.space_1)
+        ios_dev_lay.setSpacing(2)
+        self.ios_device_title = QLabel("M68 HE")
+        self.ios_device_title.setProperty("role", "ios-device-title")
+        ios_dev_lay.addWidget(self.ios_device_title)
+        self.ios_device_status = QLabel("●  Sem teclado")
+        self.ios_device_status.setStyleSheet("color: #8E8E93; font-size: 12px;")
+        ios_dev_lay.addWidget(self.ios_device_status)
+        self.ios_device_status.hide()
+        self.ios_device_layout = QLabel("Disconnected")
+        self.ios_device_layout.setProperty("role", "ios-device-layout")
+        ios_dev_lay.addWidget(self.ios_device_layout)
+        ios_sh.addWidget(self.ios_device_button)
+
+        self.ios_profile_button = QPushButton()
+        self.ios_profile_button.setObjectName("ios-profile-btn")
+        self.ios_profile_button.setFixedHeight(TOKENS.control_height)
+        self.ios_profile_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.ios_profile_button.setToolTip("Alternar perfil a bordo gravado na memória do teclado")
+        self.ios_profile_button.clicked.connect(lambda: self._open_profile_quick_menu(self.ios_profile_button))
+        ios_prof_lay = QHBoxLayout(self.ios_profile_button)
+        ios_prof_lay.setContentsMargins(TOKENS.space_3, 0, TOKENS.space_2 + 2, 0)
+        ios_prof_lay.setSpacing(TOKENS.space_2)
+        self.ios_profile_lbl = QLabel("Configuração a bordo 1")
+        self.ios_profile_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.ios_profile_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        ios_prof_chev = QLabel()
+        ios_prof_chev.setFixedSize(12, 12)
+        ios_prof_chev.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        ios_prof_chev.setPixmap(_chevron_pixmap(self._theme.text_muted))
+        ios_prof_chev.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._drawer_chevrons.append(ios_prof_chev)
+        ios_prof_lay.addWidget(self.ios_profile_lbl, 1)
+        ios_prof_lay.addWidget(ios_prof_chev, 0, Qt.AlignmentFlag.AlignVCenter)
+        ios_sh.addWidget(self.ios_profile_button)
+        ios_sh.addWidget(self._make_saved_profile_select())
+        ios_sh.addWidget(self._make_layout_status_label())
+
+        side.addWidget(self.ios_sidebar_header)
+
+        # 1b) Shadcn Drawer Header (device card + uniform 34px selectors; brand bar is pinned in unified header above)
+        self.shadcn_sidebar_header = QWidget()
+        sh_lay = QVBoxLayout(self.shadcn_sidebar_header)
+        sh_lay.setContentsMargins(0, TOKENS.space_1, 0, TOKENS.space_2)
+        sh_lay.setSpacing(10)
+
+        self.shadcn_device_button = FluidConnectionButton(theme=self._theme)
         self.shadcn_device_button.setObjectName("shadcn-device-card")
-        self.shadcn_device_button.setFixedHeight(60)
+        self.shadcn_device_button.setFixedHeight(62)
+        self.shadcn_device_button.setStyleSheet("padding: 0px;")
         self.shadcn_device_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.shadcn_device_button.setToolTip("Clique para conectar ou desconectar o M68 HE")
         self.shadcn_device_button.clicked.connect(self.toggle_connection)
         sh_dev_lay = QVBoxLayout(self.shadcn_device_button)
-        sh_dev_lay.setContentsMargins(10, 8, 10, 8)
-        sh_dev_lay.setSpacing(3)
+        sh_dev_lay.setContentsMargins(TOKENS.space_3, TOKENS.space_2, TOKENS.space_3, TOKENS.space_2)
+        sh_dev_lay.setSpacing(2)
         sh_dev_top = QHBoxLayout()
         sh_dev_top.setContentsMargins(0, 0, 0, 0)
         sh_dev_name = QLabel("M68 HE")
@@ -3926,46 +4112,53 @@ class MainWindow(QMainWindow):
         self.shadcn_device_status = QLabel("● Sem teclado")
         self.shadcn_device_status.setStyleSheet("color: #737373; font-size: 11px; font-weight: 600;")
         sh_dev_top.addWidget(self.shadcn_device_status)
+        self.shadcn_device_status.hide()
         sh_dev_lay.addLayout(sh_dev_top)
-        self.shadcn_device_meta = QLabel("ISO pt-BR · 69 teclas · USB HID")
+        self.shadcn_device_meta = QLabel("Disconnected")
         self.shadcn_device_meta.setProperty("role", "shadcn-dev-meta")
         sh_dev_lay.addWidget(self.shadcn_device_meta)
         sh_lay.addWidget(self.shadcn_device_button)
 
         self.shadcn_profile_button = QPushButton()
         self.shadcn_profile_button.setObjectName("shadcn-profile-btn")
-        self.shadcn_profile_button.setFixedHeight(34)
+        self.shadcn_profile_button.setFixedHeight(TOKENS.control_height)
         self.shadcn_profile_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.shadcn_profile_button.setToolTip("Alternar perfil a bordo gravado na memória do teclado")
         self.shadcn_profile_button.clicked.connect(lambda: self._open_profile_quick_menu(self.shadcn_profile_button))
         sh_prof_lay = QHBoxLayout(self.shadcn_profile_button)
-        sh_prof_lay.setContentsMargins(10, 0, 10, 0)
-        sh_prof_lay.setSpacing(6)
+        sh_prof_lay.setContentsMargins(TOKENS.space_3, 0, TOKENS.space_2 + 2, 0)
+        sh_prof_lay.setSpacing(TOKENS.space_2)
         self.shadcn_profile_lbl = QLabel("Configuração a bordo 1")
         self.shadcn_profile_lbl.setProperty("role", "shadcn-profile-text")
+        self.shadcn_profile_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
         self.shadcn_profile_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        sh_prof_chev = QLabel("▾")
-        sh_prof_chev.setProperty("role", "shadcn-profile-chevron")
+        sh_prof_chev = QLabel()
+        sh_prof_chev.setFixedSize(12, 12)
+        sh_prof_chev.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        sh_prof_chev.setPixmap(_chevron_pixmap(self._theme.text_muted))
         sh_prof_chev.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
-        sh_prof_lay.addWidget(self.shadcn_profile_lbl)
-        sh_prof_lay.addStretch()
-        sh_prof_lay.addWidget(sh_prof_chev)
+        self._drawer_chevrons.append(sh_prof_chev)
+        sh_prof_lay.addWidget(self.shadcn_profile_lbl, 1)
+        sh_prof_lay.addWidget(sh_prof_chev, 0, Qt.AlignmentFlag.AlignVCenter)
         sh_lay.addWidget(self.shadcn_profile_button)
+        sh_lay.addWidget(self._make_saved_profile_select())
+        sh_lay.addWidget(self._make_layout_status_label())
 
         side.addWidget(self.shadcn_sidebar_header)
 
-        # 2) Obsidian Drawer Header (preserved identically for Obsidian Dark)
+        # 2) Obsidian Drawer Header (aligned device card + uniform 34px onboard/local selectors)
         self.obsidian_sidebar_header = QWidget()
         obs_sh = QVBoxLayout(self.obsidian_sidebar_header)
-        obs_sh.setContentsMargins(0, 0, 0, 0)
-        obs_sh.setSpacing(4)
+        obs_sh.setContentsMargins(0, 0, 0, TOKENS.space_2)
+        obs_sh.setSpacing(10)
 
-        self.device_button = QPushButton()
+        self.device_button = FluidConnectionButton(theme=self._theme)
         self.device_button.setObjectName("device-card")
-        self.device_button.setFixedHeight(62)
+        self.device_button.setFixedHeight(60)
         self.device_button.setCursor(Qt.CursorShape.PointingHandCursor)
         self.device_button.clicked.connect(self.toggle_connection)
         dev_lay = QVBoxLayout(self.device_button)
-        dev_lay.setContentsMargins(12, 8, 12, 8)
+        dev_lay.setContentsMargins(TOKENS.space_3, TOKENS.space_2, TOKENS.space_3, TOKENS.space_2)
         dev_lay.setSpacing(3)
         dev_top = QHBoxLayout()
         dev_top.setContentsMargins(0, 0, 0, 0)
@@ -3976,6 +4169,7 @@ class MainWindow(QMainWindow):
         self.device_led = QLabel("●")
         self.device_led.setStyleSheet("color: #64748b; font-size: 13px;")
         dev_top.addWidget(self.device_led)
+        self.device_led.hide()
         chev = QLabel("›")
         chev.setStyleSheet("color: #64748b; font-size: 15px; font-weight: 700;")
         dev_top.addWidget(chev)
@@ -3987,18 +4181,36 @@ class MainWindow(QMainWindow):
         usb_ico = QLabel()
         usb_ico.setPixmap(make_vector_icon("usb", "#7e8ea8", 13).pixmap(13, 13))
         dev_bot.addWidget(usb_ico)
-        self.device_sub_lbl = QLabel("Desconectado")
+        self.device_sub_lbl = QLabel("Disconnected")
         self.device_sub_lbl.setProperty("role", "device-sub")
         dev_bot.addWidget(self.device_sub_lbl)
         dev_bot.addStretch()
         dev_lay.addLayout(dev_bot)
         obs_sh.addWidget(self.device_button)
 
-        self.profile_button = QPushButton("Configuração a bordo 1          ›")
+        self.profile_button = QPushButton()
         self.profile_button.setObjectName("profile-card")
+        self.profile_button.setFixedHeight(TOKENS.control_height)
         self.profile_button.setCursor(Qt.CursorShape.PointingHandCursor)
+        self.profile_button.setToolTip("Alternar perfil a bordo gravado na memória do teclado")
         self.profile_button.clicked.connect(lambda: self._open_profile_quick_menu(self.profile_button))
+        obs_prof_lay = QHBoxLayout(self.profile_button)
+        obs_prof_lay.setContentsMargins(TOKENS.space_3, 0, TOKENS.space_2 + 2, 0)
+        obs_prof_lay.setSpacing(TOKENS.space_2)
+        self.obsidian_profile_lbl = QLabel("Configuração a bordo 1")
+        self.obsidian_profile_lbl.setSizePolicy(QSizePolicy.Policy.Ignored, QSizePolicy.Policy.Preferred)
+        self.obsidian_profile_lbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        obs_prof_chev = QLabel()
+        obs_prof_chev.setFixedSize(12, 12)
+        obs_prof_chev.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        obs_prof_chev.setPixmap(_chevron_pixmap(self._theme.text_muted))
+        obs_prof_chev.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
+        self._drawer_chevrons.append(obs_prof_chev)
+        obs_prof_lay.addWidget(self.obsidian_profile_lbl, 1)
+        obs_prof_lay.addWidget(obs_prof_chev, 0, Qt.AlignmentFlag.AlignVCenter)
         obs_sh.addWidget(self.profile_button)
+        obs_sh.addWidget(self._make_saved_profile_select())
+        obs_sh.addWidget(self._make_layout_status_label())
         side.addWidget(self.obsidian_sidebar_header)
 
         side.addSpacing(4)
@@ -4035,13 +4247,13 @@ class MainWindow(QMainWindow):
         right_lay.setContentsMargins(0, 0, 0, 0)
         right_lay.setSpacing(0)
 
-        # iOS Top Toolbar Header (matches Figma 'Barra de ferramentas' 60px right of sidebar)
+        # iOS / Shadcn Top Toolbar Header
         self.ios_header = QFrame()
         self.ios_header.setObjectName("ios-header")
-        self.ios_header.setFixedHeight(58)
+        self.ios_header.setFixedHeight(TOKENS.header_height)
         ios_h = QHBoxLayout(self.ios_header)
-        ios_h.setContentsMargins(28, 0, 24, 0)
-        ios_h.setSpacing(12)
+        ios_h.setContentsMargins(TOKENS.space_5, 0, TOKENS.space_5, 0)
+        ios_h.setSpacing(TOKENS.space_3)
 
         self.ios_header_title = QLabel("Configurações de parâmetros")
         self.ios_header_title.setProperty("role", "ios-header-title")
@@ -4083,6 +4295,7 @@ class MainWindow(QMainWindow):
         self.keyboard = KeyboardView()
         self.keyboard.selection_changed.connect(self.on_keys_selected)
         self.keyboard.custom_keys_painted.connect(self._on_custom_keys_painted)
+        self.keyboard.custom_paint_finished.connect(self._on_custom_paint_finished)
         self.keyboard.keycode_dropped.connect(self._on_basic_keycode_dropped)
         stage_lay.addWidget(self.keyboard, 1)
 
@@ -4100,13 +4313,13 @@ class MainWindow(QMainWindow):
         work.addWidget(self.stack, 1)
         right_lay.addWidget(workspace, 1)
 
-        # iOS Status Footer (matches Figma 'Status do dispositivo' 40px right of sidebar)
+        # iOS / Shadcn Status Footer
         self.ios_status_bar = QFrame()
         self.ios_status_bar.setObjectName("ios-status-bar")
-        self.ios_status_bar.setFixedHeight(38)
+        self.ios_status_bar.setFixedHeight(TOKENS.status_bar_height)
         ios_sb = QHBoxLayout(self.ios_status_bar)
-        ios_sb.setContentsMargins(28, 0, 28, 0)
-        ios_sb.setSpacing(12)
+        ios_sb.setContentsMargins(TOKENS.space_5, 0, TOKENS.space_5, 0)
+        ios_sb.setSpacing(TOKENS.space_3)
         self.ios_status_left = QLabel("●  Sem teclado")
         self.ios_status_left.setStyleSheet("color: #8E8E93; font-size: 12px;")
         ios_sb.addWidget(self.ios_status_left)
@@ -4135,7 +4348,12 @@ class MainWindow(QMainWindow):
 
         act_read_rgb = self.titlebar.file_menu.addAction("Ler RGB do teclado")
         act_read_rgb.setShortcut("Ctrl+R")
-        act_read_rgb.triggered.connect(self.load_rgb)
+        act_read_rgb.triggered.connect(
+            lambda: self._run_if_connected(
+                self.load_rgb,
+                "Conecte o teclado M68 HE via USB para ler a configuração RGB atual.",
+            )
+        )
 
         act_copy_hid = self.titlebar.file_menu.addAction("Copiar log do Monitor HID")
         act_copy_hid.triggered.connect(self._copy_hid_log)
@@ -4143,12 +4361,17 @@ class MainWindow(QMainWindow):
         self.titlebar.file_menu.addSeparator()
         act_quit = self.titlebar.file_menu.addAction("Sair")
         act_quit.setShortcut("Ctrl+Q")
-        act_quit.triggered.connect(self.close)
+        act_quit.triggered.connect(self._quit_from_tray)
 
         # Editar
         act_apply_rgb = self.titlebar.edit_menu.addAction("Aplicar RGB ao teclado")
         act_apply_rgb.setShortcut("Ctrl+S")
-        act_apply_rgb.triggered.connect(self.save_rgb)
+        act_apply_rgb.triggered.connect(
+            lambda: self._run_if_connected(
+                self.save_rgb,
+                "Conecte o teclado M68 HE via USB para gravar a iluminação RGB no hardware.",
+            )
+        )
 
         act_revert_rgb = self.titlebar.edit_menu.addAction("Restaurar RGB lido")
         act_revert_rgb.setShortcut("Ctrl+Z")
@@ -4162,7 +4385,12 @@ class MainWindow(QMainWindow):
         act_clear_sel.triggered.connect(lambda: self.keyboard.clear_selection())
 
         act_read_all = self.titlebar.edit_menu.addAction("Ler todas as teclas (69)")
-        act_read_all.triggered.connect(self.read_all_keys)
+        act_read_all.triggered.connect(
+            lambda: self._run_if_connected(
+                self.read_all_keys,
+                "Conecte o teclado M68 HE via USB para consultar o acionamento e Rapid Trigger de todas as teclas.",
+            )
+        )
 
         # Exibir
         act_sidebar = self.titlebar.view_menu.addAction("Alternar barra lateral")
@@ -4383,6 +4611,21 @@ class MainWindow(QMainWindow):
                         self.keyboard.press_physical_key(key_id)
 
         if (
+            not self._connected
+            and etype == QEvent.Type.MouseButtonPress
+            and event.button() == Qt.MouseButton.LeftButton
+            and isinstance(watched, QWidget)
+            and watched.window() is self
+            and (self._connect_modal is None or not self._connect_modal.isVisible())
+        ):
+            gpos = event.globalPosition().toPoint()
+            for gate_w, (gate_reason, show_offline) in self._connect_gated_widgets.items():
+                if gate_w.isVisible() and not gate_w.isEnabled():
+                    if gate_w.rect().contains(gate_w.mapFromGlobal(gpos)):
+                        self._prompt_connect_modal(gate_reason, show_offline_profiles=show_offline)
+                        return True
+
+        if (
             etype in (QEvent.Type.MouseMove, QEvent.Type.MouseButtonPress)
             and self.isVisible()
             and not self.isMaximized()
@@ -4533,6 +4776,43 @@ class MainWindow(QMainWindow):
         self._device_info_page()
         self._profiles_page()
         self._monitor_page()
+        self._register_connection_gates()
+
+    def _register_connection_gates(self) -> None:
+        """Route clicks on disabled hardware-dependent controls to the in-app connection modal."""
+        param_msg = "Conecte o teclado M68 HE via USB para ler ou gravar acionamento e Rapid Trigger."
+        for btn in (
+            self.read_all_btn,
+            self.read_travel_button,
+            self.save_travel_button,
+            self.read_rapid_button,
+            self.save_rapid_button,
+            *self.quick_buttons,
+        ):
+            self._connect_gated_widgets[btn] = (param_msg, False)
+
+        rgb_msg = "Conecte o teclado M68 HE via USB para ler ou gravar a iluminação RGB no hardware."
+        for btn in (
+            self.rgb_reload_btn,
+            self.rgb_apply_btn,
+            self.rgb_revert_btn,
+            self.custom_reload_keys_btn,
+            self.custom_retry_btn,
+            self.custom_switch_profile_btn,
+        ):
+            self._connect_gated_widgets[btn] = (rgb_msg, False)
+
+        keymap_msg = "Conecte o teclado M68 HE via USB para ler, gravar ou redefinir camadas de remapeamento."
+        for btn in (
+            self.basic_read_btn,
+            self.basic_apply_btn,
+            self.layer_reset_btn,
+        ):
+            self._connect_gated_widgets[btn] = (keymap_msg, False)
+
+        onboard_msg = "Conecte o teclado M68 HE via USB para alternar entre os perfis gravados na memória interna (Fn+X / Fn+C / Fn+V)."
+        for _card, _badge, btn in self._profile_cards.values():
+            self._connect_gated_widgets[btn] = (onboard_msg, True)
 
     def begin_dependency_preparation(self, project_root, *, route=None, connect=False, preparation=None) -> None:
         from pathlib import Path
@@ -4546,6 +4826,7 @@ class MainWindow(QMainWindow):
         self.titlebar.set_navigation_visible(False)
         self.statusBar().hide()
         self.scan_timer.stop()
+        self._input_layout_timer.stop()
         self._web_pointer_timer.stop()
         self._preparation = preparation or DependencyPreparation(Path(project_root), self)
         self._preparation.message_changed.connect(self._startup_screen.message.setText)
@@ -4563,6 +4844,7 @@ class MainWindow(QMainWindow):
     def _finish_dependency_preparation(self) -> None:
         self._startup_pending = False
         self.scan_timer.start()
+        self._input_layout_timer.start()
         self._show_boot_screen(animate=True)
         self._welcome_restore_scheduled = True
         QTimer.singleShot(0, self._restore_welcome_web)
@@ -4734,6 +5016,19 @@ class MainWindow(QMainWindow):
         return container
 
     def _register(self, route: str, widget: QWidget) -> None:
+        from .profile_background import ProfileBackgroundPage
+        title_lbl = getattr(widget, "_page_title_label", None)
+        if type(widget) is QWidget and widget.layout() is not None:
+            original = widget
+            widget = ProfileBackgroundPage()
+            widget.setLayout(original.layout())
+            original.deleteLater()
+        if isinstance(title_lbl, QLabel):
+            self._page_title_labels.append(title_lbl)
+        if isinstance(widget, ProfileBackgroundPage):
+            widget.set_theme(self._theme)
+            widget.set_background(self._profile_background_config)
+            widget.set_shared_background(self._profile_background_config["kind"] != "none")
         scroll = QScrollArea()
         scroll.setWidgetResizable(True)
         scroll.setFrameShape(QFrame.Shape.NoFrame)
@@ -4746,8 +5041,8 @@ class MainWindow(QMainWindow):
     def _parameters_page(self) -> None:
         widget = QWidget()
         box = QVBoxLayout(widget)
-        box.setContentsMargins(12, 4, 12, 16)
-        box.setSpacing(10)
+        box.setContentsMargins(TOKENS.space_3, TOKENS.space_1, TOKENS.space_3, TOKENS.space_3)
+        box.setSpacing(TOKENS.space_2)
 
         # Selection status banner (centered amber/green cue matching parameters.png)
         sel_row = QHBoxLayout()
@@ -4759,23 +5054,25 @@ class MainWindow(QMainWindow):
         sel_row.addStretch()
         box.addLayout(sel_row)
 
-        # Title + Segmented Tabs header row
+        # Title + Segmented Tabs header row (hidden on iOS/Shadcn where ios_header already shows page title)
         header_row = QHBoxLayout()
-        header_row.setSpacing(16)
+        header_row.setSpacing(TOKENS.space_4)
         title = QLabel("Configurações de parâmetros")
         title.setProperty("role", "page-title")
+        self._page_title_labels.append(title)
         header_row.addWidget(title)
         header_row.addStretch()
         box.addLayout(header_row)
 
-        tabs = QTabWidget()
+        tabs = AnimatedTabWidget(theme=self._theme)
+        self._animated_tabs.append(tabs)
         box.addWidget(tabs, 1)
 
         # Tab 1: Configurações de gatilho (3 equal cards matching parameters.png)
         trigger = QWidget()
         row = QHBoxLayout(trigger)
-        row.setContentsMargins(0, 12, 0, 0)
-        row.setSpacing(14)
+        row.setContentsMargins(0, TOKENS.space_2, 0, 0)
+        row.setSpacing(TOKENS.space_3)
 
         # Card 1: Configurar teclas de gatilho (VERIFIED 0x93 / 0x13)
         actuation, a = panel(
@@ -5344,7 +5641,7 @@ class MainWindow(QMainWindow):
             badge=("Local · 0x08/0x01", "badge-connected"),
         )
         lib_frame.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
-        lib_frame.setFixedWidth(286)
+        lib_frame.setFixedWidth(256)
 
         import_row = QHBoxLayout()
         import_row.setSpacing(6)
@@ -5356,7 +5653,8 @@ class MainWindow(QMainWindow):
         import_row.addWidget(self.mural_import_btn, 1)
         lib.addLayout(import_row)
 
-        web_button = QPushButton('Fundo web / HTML / Spline / Unicorn')
+        web_button = QPushButton("Fundo web / HTML / Spline")
+        web_button.setToolTip("Carregar cena web (HTML, JavaScript, Spline ou Unicorn Studio)")
         web_button.clicked.connect(self._open_web_background)
         lib.addWidget(web_button)
 
@@ -5410,7 +5708,7 @@ class MainWindow(QMainWindow):
                 f"background: {preset_css.get(pid, '#1e293b')}; border-radius: 6px; border: 1px solid #2b3854;"
             )
             tlay.addWidget(thumb)
-            clbl = QLabel(pname)
+            clbl = QLabel("Quadrantes" if pid == "quadrants" else pname)
             clbl.setAttribute(Qt.WidgetAttribute.WA_TransparentForMouseEvents, True)
             clbl.setProperty("role", "section-label")
             tlay.addWidget(clbl)
@@ -5443,9 +5741,9 @@ class MainWindow(QMainWindow):
 
         # Column 2: Central Croppable Image/Video/Fluid Canvas + Controls + Diagnostics
         mid_col = QVBoxLayout()
-        mid_col.setSpacing(10)
+        mid_col.setSpacing(TOKENS.space_3)
 
-        self.mural_canvas = MuralCanvasWidget()
+        self.mural_canvas = MuralCanvasWidget(theme=self._theme)
         self.mural_canvas.set_key_rects(
             normalize_layout_rects([k for k, _ in self.keyboard.keys])
         )
@@ -5455,10 +5753,14 @@ class MainWindow(QMainWindow):
 
         toolbar = QFrame()
         toolbar.setProperty("role", "panel")
-        tb_lay = QHBoxLayout(toolbar)
-        tb_lay.setContentsMargins(10, 8, 10, 8)
-        tb_lay.setSpacing(6)
+        toolbar.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+        tb_outer = QVBoxLayout(toolbar)
+        tb_outer.setContentsMargins(TOKENS.space_3, TOKENS.space_2, TOKENS.space_3, TOKENS.space_2)
+        tb_outer.setSpacing(TOKENS.space_2)
 
+        tb_row1 = QHBoxLayout()
+        tb_row1.setContentsMargins(0, 0, 0, 0)
+        tb_row1.setSpacing(TOKENS.space_2)
         for lbl, fn, tip in (
             ("Girar 90°", self._mural_rotate_90, "Rotaciona a fonte em 90°"),
             ("Ajustar", self._mural_crop_fit, "Centraliza o overlay com margem"),
@@ -5471,27 +5773,40 @@ class MainWindow(QMainWindow):
             b.setCursor(Qt.CursorShape.PointingHandCursor)
             b.setToolTip(tip)
             b.clicked.connect(fn)
-            tb_lay.addWidget(b)
+            tb_row1.addWidget(b)
+        tb_row1.addStretch(1)
+        tb_outer.addLayout(tb_row1)
 
-        tb_lay.addStretch()
-        tb_lay.addWidget(QLabel("Brilho"))
+        tb_row2 = QHBoxLayout()
+        tb_row2.setContentsMargins(0, 0, 0, 0)
+        tb_row2.setSpacing(TOKENS.space_2)
+        br_lbl = QLabel("Brilho")
+        br_lbl.setProperty("role", "section-label")
+        tb_row2.addWidget(br_lbl)
         self.mural_brightness_slider = QSlider(Qt.Orientation.Horizontal)
         self.mural_brightness_slider.setRange(10, 100)
         self.mural_brightness_slider.setValue(100)
-        self.mural_brightness_slider.setFixedWidth(96)
+        self.mural_brightness_slider.setMinimumWidth(88)
+        self.mural_brightness_slider.setMaximumWidth(140)
         self.mural_brightness_slider.valueChanged.connect(self._on_mural_brightness_changed)
-        tb_lay.addWidget(self.mural_brightness_slider)
+        tb_row2.addWidget(self.mural_brightness_slider)
 
-        tb_lay.addWidget(QLabel("Realce"))
+        tb_row2.addSpacing(TOKENS.space_2)
+        re_lbl = QLabel("Realce")
+        re_lbl.setProperty("role", "section-label")
+        tb_row2.addWidget(re_lbl)
         self.mural_boost_toggle = ToggleSwitch(True)
         self.mural_boost_toggle.toggled.connect(self._on_mural_boost_toggled)
-        tb_lay.addWidget(self.mural_boost_toggle)
+        tb_row2.addWidget(self.mural_boost_toggle)
 
+        tb_row2.addStretch(1)
         self.mural_stream_btn = QPushButton("Iniciar no teclado")
         self.mural_stream_btn.setProperty("role", "accent")
+        self.mural_stream_btn.setFixedHeight(TOKENS.control_height)
         self.mural_stream_btn.setCursor(Qt.CursorShape.PointingHandCursor)
         self.mural_stream_btn.clicked.connect(self._toggle_mural_streaming)
-        tb_lay.addWidget(self.mural_stream_btn)
+        tb_row2.addWidget(self.mural_stream_btn)
+        tb_outer.addLayout(tb_row2)
         mid_col.addWidget(toolbar)
 
         diag_frame, dbox = panel(
@@ -5510,6 +5825,7 @@ class MainWindow(QMainWindow):
         self.mural_diag_label.setWordWrap(True)
         dbox.addWidget(self.mural_diag_label)
         mid_col.addWidget(diag_frame)
+        mid_col.addStretch(1)
         outer.addLayout(mid_col, 2)
 
         # Column 3: Right Context Panel
@@ -5518,7 +5834,7 @@ class MainWindow(QMainWindow):
             "Controlador único de iluminação: iniciar o Mural salva o efeito atual; ao parar, desconectar ou fechar, o efeito anterior é restaurado.",
         )
         right_frame.setSizePolicy(QSizePolicy.Policy.Fixed, QSizePolicy.Policy.Expanding)
-        right_frame.setFixedWidth(232)
+        right_frame.setFixedWidth(214)
 
         self.mural_ctx_device = QLabel("Dispositivo: offline")
         self.mural_ctx_device.setProperty("role", "section-label")
@@ -5742,9 +6058,13 @@ class MainWindow(QMainWindow):
         self.basic_search_input.textChanged.connect(self._rebuild_basic_catalog_grid)
         search_row.addWidget(self.basic_search_input, 1)
 
-        self.basic_cat_combo = QComboBox()
-        self.basic_cat_combo.addItems(list(KEYCODE_CATEGORIES))
-        self.basic_cat_combo.currentTextChanged.connect(self._rebuild_basic_catalog_grid)
+        from .profile_controls import AppSelect
+        self.basic_cat_combo = AppSelect()
+        self.basic_cat_combo.setFixedWidth(188)
+        for cat_name in KEYCODE_CATEGORIES:
+            self.basic_cat_combo.addItem(cat_name, cat_name)
+        self.basic_cat_combo.set_theme(self._theme)
+        self.basic_cat_combo.currentIndexChanged.connect(lambda _i: self._rebuild_basic_catalog_grid())
         search_row.addWidget(self.basic_cat_combo)
         cbox.addLayout(search_row)
 
@@ -6053,6 +6373,130 @@ class MainWindow(QMainWindow):
     # ── Page 9: Gerenciamento de configurações (Perfis) ──
     def _profiles_page(self) -> None:
         widget, box = page("Gerenciamento de configurações")
+        from .profile_controls import AppInput, control_style
+        from .profile_editor import ProfileEditor
+
+        local = QWidget()
+        local_box = QVBoxLayout(local)
+        local_box.setContentsMargins(0, TOKENS.space_3, 0, TOKENS.space_2)
+        local_box.setSpacing(TOKENS.space_3)
+
+        # Unified single-row profile selector + management actions (aligned on 34px baseline)
+        top_bar = QHBoxLayout()
+        top_bar.setContentsMargins(0, 0, 0, 0)
+        top_bar.setSpacing(TOKENS.space_2)
+
+        self._profile_page_select = self._make_saved_profile_select(apply_on_select=False)
+        self._profile_page_select.setMinimumWidth(220)
+        top_bar.addWidget(self._profile_page_select, 1)
+
+        self._profile_new_btn = QPushButton("Novo do teclado")
+        self._profile_new_btn.setProperty("role", "accent")
+        self._profile_new_btn.setFixedHeight(TOKENS.control_height)
+        self._profile_new_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._profile_new_btn.setToolTip("Capturar o estado atual do teclado conectado em um novo perfil local")
+        self._profile_new_btn.clicked.connect(self._create_saved_profile)
+        top_bar.addWidget(self._profile_new_btn)
+
+        self._profile_duplicate_btn = QPushButton("Duplicar")
+        self._profile_duplicate_btn.setFixedHeight(TOKENS.control_height)
+        self._profile_duplicate_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._profile_duplicate_btn.setToolTip("Criar uma cópia local do perfil selecionado")
+        self._profile_duplicate_btn.clicked.connect(self._duplicate_saved_profile)
+        top_bar.addWidget(self._profile_duplicate_btn)
+
+        self._profile_update_btn = QPushButton("Atualizar do teclado")
+        self._profile_update_btn.setFixedHeight(TOKENS.control_height)
+        self._profile_update_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._profile_update_btn.setToolTip("Substituir o snapshot deste perfil pela leitura atual do teclado")
+        self._profile_update_btn.clicked.connect(self._update_saved_profile)
+        top_bar.addWidget(self._profile_update_btn)
+
+        self._profile_delete_btn = QPushButton("Excluir")
+        self._profile_delete_btn.setProperty("role", "danger")
+        self._profile_delete_btn.setFixedHeight(TOKENS.control_height)
+        self._profile_delete_btn.setCursor(Qt.CursorShape.PointingHandCursor)
+        self._profile_delete_btn.setToolTip("Excluir o perfil selecionado deste computador")
+        self._profile_delete_btn.clicked.connect(self._delete_saved_profile)
+        top_bar.addWidget(self._profile_delete_btn)
+        local_box.addLayout(top_bar)
+
+        # Inline creation bar (no native dialogs)
+        self.profile_creation = QFrame()
+        self.profile_creation.setObjectName("profile-inline-bar")
+        creation = QHBoxLayout(self.profile_creation)
+        creation.setContentsMargins(TOKENS.space_3, TOKENS.space_2, TOKENS.space_3, TOKENS.space_2)
+        creation.setSpacing(TOKENS.space_2)
+        self.profile_new_name = AppInput()
+        self.profile_new_name.setMaxLength(80)
+        self.profile_new_name.setPlaceholderText("Nome do novo perfil (ex.: Programação, FPS, Trabalho)")
+        self.profile_new_name.returnPressed.connect(self._capture_new_profile)
+        creation.addWidget(self.profile_new_name, 1)
+        create = QPushButton("Criar e editar")
+        create.setProperty("role", "accent")
+        create.setFixedHeight(TOKENS.control_height)
+        create.setCursor(Qt.CursorShape.PointingHandCursor)
+        create.clicked.connect(self._capture_new_profile)
+        creation.addWidget(create)
+        cancel = QPushButton("Cancelar")
+        cancel.setFixedHeight(TOKENS.control_height)
+        cancel.setCursor(Qt.CursorShape.PointingHandCursor)
+        cancel.clicked.connect(self.profile_creation.hide)
+        creation.addWidget(cancel)
+        self.profile_creation.hide()
+        local_box.addWidget(self.profile_creation)
+
+        # Inline delete confirmation bar (no native dialogs)
+        self.profile_delete_confirmation = QFrame()
+        self.profile_delete_confirmation.setObjectName("profile-inline-danger")
+        deletion = QHBoxLayout(self.profile_delete_confirmation)
+        deletion.setContentsMargins(TOKENS.space_3, TOKENS.space_2, TOKENS.space_3, TOKENS.space_2)
+        deletion.setSpacing(TOKENS.space_2)
+        self.profile_delete_label = QLabel()
+        self.profile_delete_label.setWordWrap(True)
+        deletion.addWidget(self.profile_delete_label, 1)
+        confirm = QPushButton("Excluir definitivamente")
+        confirm.setProperty("role", "danger")
+        confirm.setFixedHeight(TOKENS.control_height)
+        confirm.setCursor(Qt.CursorShape.PointingHandCursor)
+        confirm.clicked.connect(self._confirm_delete_profile)
+        deletion.addWidget(confirm)
+        cancel_delete = QPushButton("Cancelar")
+        cancel_delete.setFixedHeight(TOKENS.control_height)
+        cancel_delete.setCursor(Qt.CursorShape.PointingHandCursor)
+        cancel_delete.clicked.connect(self.profile_delete_confirmation.hide)
+        deletion.addWidget(cancel_delete)
+        self.profile_delete_confirmation.hide()
+        local_box.addWidget(self.profile_delete_confirmation)
+
+        self.profile_editor = ProfileEditor()
+        profile_keyboard = KeyboardView(theme=self._theme)
+        profile_keyboard.load(self.keyboard._current_model, connected=True)
+        profile_keyboard.set_mode(KeyboardViewMode.SELECT)
+        self.profile_editor.attach_keyboard(profile_keyboard)
+        self.profile_editor.set_theme(self._theme)
+        self.profile_creation.setStyleSheet(control_style(self._theme))
+        self.profile_delete_confirmation.setStyleSheet(control_style(self._theme))
+        self.profile_editor.background_changed.connect(self._sync_profile_background)
+        self.profile_editor.saved.connect(self._editor_profile_saved)
+        self.profile_editor.apply_requested.connect(self._apply_saved_profile)
+        local_box.addWidget(self.profile_editor)
+
+        self.saved_profile_status = QLabel("Aplicar grava as configurações no slot a bordo atualmente ativo.")
+        self.saved_profile_status.setProperty("role", "muted")
+        self.saved_profile_status.setWordWrap(True)
+        local_box.addWidget(self.saved_profile_status)
+        local_box.addStretch(1)
+
+        tabs = AnimatedTabWidget(theme=self._theme)
+        self._animated_tabs.append(tabs)
+        tabs.addTab(local, "Perfis mapeados")
+        box.addWidget(tabs, 1)
+
+        onboard_tab = QWidget()
+        onboard_lay = QVBoxLayout(onboard_tab)
+        onboard_lay.setContentsMargins(0, TOKENS.space_3, 0, TOKENS.space_2)
+        onboard_lay.setSpacing(TOKENS.space_3)
         frame, inside = panel(
             "Perfis a bordo (0x90 / 0x10)",
             "Alterne entre os 3 perfis gravados na memória interna do M68 HE (equivalente aos atalhos físicos Fn+X, Fn+C e Fn+V). "
@@ -6065,14 +6509,14 @@ class MainWindow(QMainWindow):
         inside.addWidget(self.profile_status_banner)
 
         grid = QGridLayout()
-        grid.setSpacing(12)
+        grid.setSpacing(TOKENS.space_3)
         self._profile_cards.clear()
         for idx, (pid, title, shortcut, desc) in enumerate(ONBOARD_PROFILES):
             card = QFrame()
             card.setProperty("role", "subcard")
             clay = QVBoxLayout(card)
-            clay.setContentsMargins(16, 14, 16, 14)
-            clay.setSpacing(6)
+            clay.setContentsMargins(TOKENS.space_4, TOKENS.space_3, TOKENS.space_4, TOKENS.space_3)
+            clay.setSpacing(TOKENS.space_2)
 
             hdr = QHBoxLayout()
             t = QLabel(f"{title} ({shortcut})")
@@ -6091,6 +6535,7 @@ class MainWindow(QMainWindow):
 
             btn = QPushButton(f"Ativar {title}")
             btn.setProperty("role", "quick-btn")
+            btn.setFixedHeight(TOKENS.control_height)
             btn.setCursor(Qt.CursorShape.PointingHandCursor)
             btn.setEnabled(False)
             btn.clicked.connect(lambda _c=False, p=pid: self._switch_onboard_profile(p))
@@ -6099,8 +6544,9 @@ class MainWindow(QMainWindow):
             self._profile_cards[pid] = (card, badge, btn)
             grid.addWidget(card, idx // 2, idx % 2)
         inside.addLayout(grid)
-        box.addWidget(frame)
-        box.addStretch()
+        onboard_lay.addWidget(frame)
+        onboard_lay.addStretch(1)
+        tabs.addTab(onboard_tab, "Memória do teclado")
         self._register("profiles", widget)
 
     # ── Page 10: Monitor HID ──
@@ -6146,16 +6592,35 @@ class MainWindow(QMainWindow):
         theme = get_theme(theme_id)
         self._theme = theme
         self.setStyleSheet(load_theme_qss(theme))
+        self._style_saved_profile_selects()
+        self._sync_profile_background(self._profile_background_config)
+        if hasattr(self, "profile_editor"):
+            self.profile_editor.set_theme(theme)
+            from .profile_controls import control_style
+            ctrl_css = control_style(theme)
+            self.profile_creation.setStyleSheet(ctrl_css)
+            self.profile_delete_confirmation.setStyleSheet(ctrl_css)
+        from .profile_controls import _chevron_pixmap
+        for chev_lbl in self._drawer_chevrons:
+            chev_lbl.setPixmap(_chevron_pixmap(theme.text_muted))
 
         # Update custom QPainter widgets & animated stack/titlebar
         self.titlebar.set_theme(theme)
         self.stack.set_theme(theme)
         self.keyboard.set_theme(theme)
         self.switch_viz.set_theme(theme)
+        for conn_btn in (self.device_button, self.ios_device_button, self.shadcn_device_button):
+            conn_btn.set_theme(theme)
         if hasattr(self, "basic_visual_keyboard"):
             self.basic_visual_keyboard.set_theme(theme)
+        if hasattr(self, "basic_cat_combo") and hasattr(self.basic_cat_combo, "set_theme"):
+            self.basic_cat_combo.set_theme(theme)
         if hasattr(self.mural_preview, "set_theme"):
             self.mural_preview.set_theme(theme)
+        for tab_w in self._animated_tabs:
+            tab_w.set_theme(theme)
+        if self._connect_modal is not None:
+            self._connect_modal.set_theme(theme)
         for toggle in self.findChildren(ToggleSwitch):
             toggle.set_theme(theme)
         for tid, act in self._theme_menu_actions.items():
@@ -6167,11 +6632,14 @@ class MainWindow(QMainWindow):
         self.obsidian_sidebar_header.setVisible(theme.shell_mode == "obsidian")
         self.ios_sidebar_header.setVisible(theme.shell_mode == "ios")
         self.shadcn_sidebar_header.setVisible(theme.shell_mode == "shadcn")
+        self.shadcn_brand_header.setVisible(theme.shell_mode == "shadcn")
         self.shadcn_logo_lbl.setPixmap(make_m68_logo_pixmap(theme.logo_color, 24))
         self.ios_sidebar_caption.setVisible(use_sidebar_shell)
         self.ios_header.setVisible(use_sidebar_shell)
         self.ios_status_bar.setVisible(use_sidebar_shell)
         self.statusBar().setVisible(not use_sidebar_shell and not self._is_boot_active())
+        for ptitle in self._page_title_labels:
+            ptitle.setVisible(not use_sidebar_shell)
 
         # Update sidebar section headings (uppercase in iOS & Shadcn, title-case in Obsidian)
         for lbl, text_obs, text_ios in self.nav_heading_labels:
@@ -6250,7 +6718,7 @@ class MainWindow(QMainWindow):
 
     def _apply_route_stage_visibility(self, route: str) -> None:
         show_mural_on_top = route == "mural" and self._theme.mural_uses_top_keyboard
-        self.stage.setVisible((route not in ("welcome", "mural", "themes")) or show_mural_on_top)
+        self.stage.setVisible((route not in ("welcome", "mural", "themes", "profiles")) or show_mural_on_top)
         self.mural_canvas.setVisible(True)
 
         if route == "parameters":
@@ -6360,7 +6828,7 @@ class MainWindow(QMainWindow):
             repolish(self.device_sub_lbl)
             if self.devices:
                 self.device_led.setStyleSheet(f"color: {self._theme.warning}; font-size: 13px;")
-                self.device_sub_lbl.setText("Disponível · clique para conectar")
+                self.device_sub_lbl.setText("Disconnected")
                 self.connection_badge.setText("● Teclado disponível")
                 self.connection_badge.setProperty("role", "badge-available")
                 self.ios_device_status.setText("●  Disponível · conectar")
@@ -6371,7 +6839,7 @@ class MainWindow(QMainWindow):
                 self.shadcn_device_status.setStyleSheet(f"color: {self._theme.warning}; font-size: 11px; font-weight: 600;")
             else:
                 self.device_led.setStyleSheet(f"color: {self._theme.text_muted}; font-size: 13px;")
-                self.device_sub_lbl.setText("Não encontrado (372E:10A3)")
+                self.device_sub_lbl.setText("Disconnected")
                 self.connection_badge.setText("● Sem teclado")
                 self.connection_badge.setProperty("role", "badge-offline")
                 self.ios_device_status.setText("●  Não encontrado")
@@ -6401,7 +6869,7 @@ class MainWindow(QMainWindow):
         self.device_button.setEnabled(False)
         self.ios_device_button.setEnabled(False)
         self.shadcn_device_button.setEnabled(False)
-        self.device_sub_lbl.setText("Conectando...")
+        self.device_sub_lbl.setText("Disconnected")
         self.ios_device_status.setText("●  Conectando...")
         self.ios_device_status.setStyleSheet(f"color: {self._theme.warning}; font-size: 12px;")
         self.shadcn_device_status.setText("● Conectando...")
@@ -6423,6 +6891,8 @@ class MainWindow(QMainWindow):
             return
         self._connecting = False
         self._connected = True
+        self._layout_connection_generation += 1
+        self._layout_auto_attempt = None
         self.model = model
         self.firmware_hex = firmware
         self._device_features = features if isinstance(features, DeviceFeatures) else DeviceFeatures()
@@ -6433,6 +6903,9 @@ class MainWindow(QMainWindow):
         self._keymap_baselines.clear()
         self._keymap_drafts.clear()
         self.keyboard.load(model, connected=True)
+        if hasattr(self, "profile_editor") and self.profile_editor.physical_keyboard:
+            self.profile_editor.physical_keyboard.load(model, connected=True)
+            self.profile_editor.physical_keyboard.set_mode(KeyboardViewMode.SELECT)
         self._sync_custom_keyboard_colors()
         self._mural_key_rects = normalize_layout_rects([k for k, _ in self.keyboard.keys])
         self.mural_canvas.set_key_rects(self._mural_key_rects)
@@ -6441,8 +6914,8 @@ class MainWindow(QMainWindow):
         variant_name = MODEL_NAMES.get(model, ("Desconhecido", "", {}))[0]
         key_count = len(self.keyboard.keys)
         self.layout_pill.setText(f"{variant_name} · {key_count} teclas")
-        self.ios_device_layout.setText(f"{variant_name} · {key_count} teclas")
-        self.shadcn_device_meta.setText(f"{variant_name} · {key_count} teclas · USB HID")
+        self.ios_device_layout.setText("Connected")
+        self.shadcn_device_meta.setText("Connected")
         self.mural_ctx_device.setText(f"Dispositivo: M68 HE ({variant_name} · FW {firmware})")
         self.mural_ctx_strategy.setText(
             f"Rota HID: {self._mural_strategy.value}\n(0x08/0x01 agrupado · 0x08/0x02 uniforme)"
@@ -6461,12 +6934,13 @@ class MainWindow(QMainWindow):
         self.device_button.setEnabled(True)
         self.ios_device_button.setEnabled(True)
         self.shadcn_device_button.setEnabled(True)
-        self.device_button.setProperty("connected", True)
+        for conn_btn in (self.device_button, self.ios_device_button, self.shadcn_device_button):
+            conn_btn.set_connected(True)
         repolish(self.device_button)
         self.device_led.setStyleSheet(f"color: {self._theme.success}; font-size: 13px;")
         self.device_sub_lbl.setProperty("offline", False)
         repolish(self.device_sub_lbl)
-        self.device_sub_lbl.setText("Conectado · USB HID")
+        self.device_sub_lbl.setText("Connected")
         self.ios_device_status.setText("●  Conectado · USB HID")
         self.ios_device_status.setStyleSheet(f"color: {self._theme.success}; font-size: 12px;")
         self.shadcn_device_status.setText("● Conectado")
@@ -6477,10 +6951,15 @@ class MainWindow(QMainWindow):
         self.connection_badge.setProperty("role", "badge-connected")
         repolish(self.connection_badge)
         self._set_quick_dock_enabled(True)
+        self._refresh_saved_profiles()
         self.selection.setText("Antes de configurar, selecione uma ou mais teclas no mapa acima.")
         self._set_status_message(f"M68 HE conectado (UUID 0x{model:012X}). Lendo RGB e parâmetros das teclas...")
         self._sync_rgb_ui_state()
-        QTimer.singleShot(80, self.read_all_keys)
+
+    @Slot(int)
+    def _on_connect_fx_finished(self, epoch: int) -> None:
+        if epoch == self._rgb_epoch and self._connected:
+            self.read_all_keys()
 
     @Slot(str)
     def _on_worker_connect_failed(self, error_msg: str) -> None:
@@ -6524,11 +7003,13 @@ class MainWindow(QMainWindow):
         self.keyboard.set_connected(False)
         self._enable_controls(False)
         self._set_quick_dock_enabled(False)
-        self.device_button.setProperty("connected", False)
+        for conn_btn in (self.device_button, self.ios_device_button, self.shadcn_device_button):
+            conn_btn.set_connected(False)
         repolish(self.device_button)
+        self._refresh_saved_profiles()
         self.layout_pill.setText("Prévia ISO pt-BR · 69 teclas")
-        self.ios_device_layout.setText("ISO pt-BR · 69 teclas")
-        self.shadcn_device_meta.setText("ISO pt-BR · 69 teclas · USB HID")
+        self.ios_device_layout.setText("Disconnected")
+        self.shadcn_device_meta.setText("Disconnected")
         self.selection.setText("Antes de configurar, conecte o teclado e selecione uma ou mais teclas.")
         self.selection.setProperty("role", "selection-prompt")
         repolish(self.selection)
@@ -6696,7 +7177,12 @@ class MainWindow(QMainWindow):
         repolish(self.custom_eraser_btn)
 
     def _reload_custom_keys(self) -> None:
-        if not self._connected or self._rgb_busy or self._custom_busy:
+        if not self._connected:
+            self._prompt_connect_modal(
+                "Conecte o teclado M68 HE via USB para ler as cores personalizadas por tecla."
+            )
+            return
+        if self._rgb_busy or self._custom_busy:
             return
         if self._custom_dirty_keys:
             reply = QMessageBox.question(
@@ -6743,7 +7229,8 @@ class MainWindow(QMainWindow):
                 f"Rascunho local (não salvo): {len(self._custom_dirty_keys)} tecla(s) pendente(s) — enviando via 0x06/0x00...",
                 "confirm-idle",
             )
-            self._custom_paint_timer.start()
+            if not self._custom_paint_timer.isActive():
+                self._custom_paint_timer.start(90)
         else:
             self._set_rgb_banner(
                 f"Prévia local (Modo personalizado): {len(key_ids)} tecla(s) pintada(s) em "
@@ -6751,6 +7238,13 @@ class MainWindow(QMainWindow):
                 "confirm-idle",
             )
         self._sync_rgb_ui_state()
+
+    def _on_custom_paint_finished(self) -> None:
+        if not self._connected or not self._custom_dirty_keys:
+            return
+        if self._custom_loaded_from_hw and not self._rgb_busy and not self._custom_busy:
+            self._custom_paint_timer.stop()
+            self._flush_custom_rgb_writes()
 
     def _apply_custom_preset(self, mode: str) -> None:
         if self._rgb_effect_id != CUSTOM_EFFECT_ID:
@@ -6851,7 +7345,8 @@ class MainWindow(QMainWindow):
         # Preserve any local unsaved dirty edits on top of freshly read baseline instead of silently wiping them
         self._sync_custom_keyboard_colors()
         if self._current_route == "rgb" and self._rgb_effect_id == CUSTOM_EFFECT_ID:
-            self.keyboard.set_mode(KeyboardViewMode.RGB_CUSTOM)
+            if self.keyboard.mode != KeyboardViewMode.RGB_CUSTOM:
+                self.keyboard.set_mode(KeyboardViewMode.RGB_CUSTOM)
             self._update_rgb_preview()
         lit_count = sum(1 for rgb in colors.values() if rgb != (0, 0, 0))
         now = datetime.now().strftime("%H:%M:%S")
@@ -6893,6 +7388,14 @@ class MainWindow(QMainWindow):
                 f"✓ Salvo e confirmado por readback 0x86/0x00 às {now}: {len(result.requested)} tecla(s).",
                 "confirm-banner",
             )
+        elif result.matched and self._custom_dirty_keys:
+            self._set_rgb_banner(
+                f"Enviando {len(self._custom_dirty_keys)} tecla(s) restante(s) via 0x06/0x00...",
+                "confirm-idle",
+            )
+            self._sync_rgb_ui_state()
+            self._flush_custom_rgb_writes()
+            return
         else:
             # Keep local painted colors visible as an honest UNSAVED draft (never mark echoed TX as saved!)
             sample_ids = ", ".join(str(k) for k in list(result.mismatches.keys())[:6])
@@ -7049,7 +7552,9 @@ class MainWindow(QMainWindow):
             finally:
                 self._syncing_rgb = False
         if self._current_route == "rgb":
-            self.keyboard.set_mode(self._keyboard_mode_for_route("rgb"))
+            target_mode = self._keyboard_mode_for_route("rgb")
+            if self.keyboard.mode != target_mode:
+                self.keyboard.set_mode(target_mode)
         self._mark_rgb_draft_changed(immediate=True)
 
     def _on_rgb_random_toggled(self, checked: bool) -> None:
@@ -7272,7 +7777,9 @@ class MainWindow(QMainWindow):
         self.custom_discard_btn.setEnabled(not busy_any and has_custom_dirty)
         self.custom_diag_btn.setVisible(has_custom_mismatch)
         if self._current_route == "rgb":
-            self.keyboard.set_mode(self._keyboard_mode_for_route("rgb"))
+            target_mode = self._keyboard_mode_for_route("rgb")
+            if self.keyboard.mode != target_mode:
+                self.keyboard.set_mode(target_mode)
 
         self.rgb_brightness_slider.setEnabled(supports_brightness)
         self.rgb_brightness_spin.setEnabled(supports_brightness)
@@ -7309,6 +7816,371 @@ class MainWindow(QMainWindow):
         repolish(self.rgb_mode_pill)
 
     # ── Onboard Profiles (0x90/0x00 read & 0x10/0x00 switch) ──
+    def _make_layout_status_label(self):
+        label = QLabel("Layout: detectando…")
+        label.setProperty("role", "muted")
+        label.setWordWrap(True)
+        self._layout_status_labels.append(label)
+        return label
+
+    def _poll_input_layout(self, *, force=False):
+        from .layout_detection import detect_active_layout, layout_key, layout_label, automatic_matches
+        detected = detect_active_layout()
+        changed = layout_key(detected) != layout_key(self._detected_input_layout)
+        if changed:
+            self._layout_auto_attempt = None
+        self._detected_input_layout = detected
+        text = "Layout: " + (layout_label(detected) if detected else "detecção indisponível")
+        for label in self._layout_status_labels:
+            if label.text() != text:
+                label.setText(text)
+        if changed or force:
+            self.profile_editor.set_detected_layout(detected)
+        if not detected or not self._connected:
+            return
+        candidates = automatic_matches(self._saved_profiles.values(), detected)
+        if len(candidates) != 1:
+            if len(candidates) > 1:
+                for label in self._layout_status_labels:
+                    label.setText("Layout: " + layout_label(detected) + " · mais de um perfil automático; selecione um")
+            return
+        profile = candidates[0]
+        attempt = (layout_key(detected), profile["id"], self._layout_connection_generation)
+        if self._saved_profile_active == profile["id"] or self._layout_auto_attempt == attempt:
+            return
+        if self._saved_profile_pending is not None or self._profile_busy or self._keymap_busy or self.profile_editor.dirty or self._mural_streaming:
+            return
+        if any(draft != self._keymap_baselines.get(key, {}) for key, draft in self._keymap_drafts.items()):
+            return
+        self._layout_auto_attempt = attempt
+        self._apply_saved_profile(profile["id"])
+
+    def _make_saved_profile_select(self, apply_on_select=True):
+        from .profile_editor import ProfileSelect
+        combo = ProfileSelect()
+        combo.setProperty("applyOnSelect", apply_on_select)
+        combo.setToolTip("Perfis locais • selecione para aplicar ou abra a configuração")
+        self._saved_profile_selects.append(combo)
+        def select(index):
+            identity = combo.itemData(index)
+            if identity == "__manage__":
+                self._refresh_saved_profiles()
+                self.show_page("profiles")
+            elif identity == "__create__":
+                self._refresh_saved_profiles()
+                self.show_page("profiles")
+                self._create_saved_profile()
+            elif identity:
+                if apply_on_select:
+                    self._apply_saved_profile(identity)
+                else:
+                    self._select_editor_profile(identity)
+        combo.activated.connect(select)
+        if apply_on_select:
+            combo.disabled_clicked.connect(
+                lambda: self._prompt_connect_modal(
+                    "Conecte o teclado M68 HE via USB para selecionar e aplicar um perfil diretamente ao dispositivo.",
+                    show_offline_profiles=True,
+                )
+            )
+        self._refresh_saved_profiles()
+        self._style_saved_profile_selects()
+        return combo
+
+    def _run_if_connected(self, action, reason: str, *, show_offline_profiles: bool = False) -> None:
+        if not self._connected:
+            self._prompt_connect_modal(reason, show_offline_profiles=show_offline_profiles)
+            return
+        action()
+
+    def _prompt_connect_modal(self, reason: str | None = None, *, show_offline_profiles: bool = False) -> None:
+        if self._connect_modal is None:
+            self._connect_modal = ConnectionRequiredOverlay(self._window_shell, theme=self._theme)
+            self._connect_modal.connect_requested.connect(self._on_connect_modal_action)
+            self._connect_modal.manage_offline_requested.connect(lambda: self.show_page("profiles"))
+        self._connect_modal.set_theme(self._theme)
+        self._connect_modal.open_prompt(
+            device_available=bool(self.devices),
+            reason=reason,
+            show_offline_profiles=show_offline_profiles and self._current_route != "profiles",
+        )
+
+    def _on_connect_modal_action(self) -> None:
+        if self.devices:
+            self.toggle_connection()
+        else:
+            self.refresh_devices()
+            if self.devices:
+                self.toggle_connection()
+            else:
+                self._set_status_message("Nenhum M68 HE encontrado (USB 372E:10A3). Verifique o cabo e tente novamente.")
+
+    def _style_saved_profile_selects(self):
+        t = self._theme
+        for combo in self._saved_profile_selects:
+            combo.set_theme(t)
+
+    def _refresh_saved_profiles(self):
+        from .saved_profiles import load_profiles
+        self._saved_profiles = {p["id"]: p for p in load_profiles()}
+        if hasattr(self, '_global_shortcuts'):
+            self._global_shortcuts.configure(self._saved_profiles.values())
+            if self._global_shortcuts.errors:
+                self.statusBar().showMessage('; '.join(self._global_shortcuts.errors))
+        for combo in self._saved_profile_selects:
+            combo.blockSignals(True)
+            combo.clear()
+            combo.addItem("Selecionar perfil…" if self._saved_profiles else "Nenhum perfil salvo", None)
+            from .layout_detection import layout_label, normalize_layout_binding
+            for p in self._saved_profiles.values():
+                binding = normalize_layout_binding(p.get("layout_binding"))
+                label = p["name"] + (" · " + layout_label(binding) if binding["layout"] else "")
+                combo.addItem(label, p["id"])
+            combo.insertSeparator(combo.count())
+            combo.addItem("＋ Novo perfil do teclado…", "__create__")
+            combo.addItem("Configurar perfis…", "__manage__")
+            identity = self._saved_profile_active if combo.property("applyOnSelect") else self._saved_profile_selected
+            combo.setCurrentIndex(max(0, combo.findData(identity)))
+            combo.blockSignals(False)
+            if combo.property("applyOnSelect"):
+                combo.set_locked(
+                    not self._connected,
+                    tooltip=(
+                        "Conecte o M68 HE para aplicar perfis ao teclado"
+                        if not self._connected
+                        else "Perfis locais · selecione para aplicar ao teclado"
+                    ),
+                )
+        has_selection = self._saved_profile_selected in self._saved_profiles
+        if hasattr(self, "_profile_duplicate_btn"):
+            self._profile_duplicate_btn.setEnabled(has_selection)
+            self._profile_update_btn.setEnabled(has_selection)
+            self._profile_delete_btn.setEnabled(has_selection)
+        if hasattr(self, "profile_editor"):
+            is_applied = (
+                self._saved_profile_selected is not None
+                and self._saved_profile_active == self._saved_profile_selected
+            )
+            self.profile_editor.set_applied_state(is_applied)
+
+    def _selected_saved_profile(self):
+        return self._saved_profiles.get(self._saved_profile_selected)
+
+    def _sync_shared_page_backgrounds(self):
+        from .profile_background import ProfileBackgroundPage
+        global_canvas = getattr(self, "_window_shell", None)
+        shared = self._profile_background_config.get("kind", "none") != "none" or (
+            isinstance(global_canvas, ProfileBackgroundPage) and global_canvas.is_fading()
+        )
+        for scroll in getattr(self, "pages", {}).values():
+            widget = scroll.widget()
+            if isinstance(widget, ProfileBackgroundPage):
+                widget.set_shared_background(shared)
+
+    def _sync_profile_background(self, configuration):
+        from .profile_background import ProfileBackgroundPage, normalize_background
+        self._profile_background_config = normalize_background(configuration)
+        effective = dict(self._profile_background_config)
+        if hasattr(self, "welcome_fluid") and self.welcome_fluid.is_reduced_motion():
+            effective["reduced_motion"] = True
+        global_canvas = getattr(self, "_window_shell", None)
+        if isinstance(global_canvas, ProfileBackgroundPage):
+            if not getattr(self, "_bg_fade_connected", False):
+                global_canvas.fade_finished.connect(self._sync_shared_page_backgrounds)
+                self._bg_fade_connected = True
+            global_canvas.set_theme(self._theme)
+            global_canvas.set_background(effective)
+        shared = effective['kind'] != 'none' or (
+            isinstance(global_canvas, ProfileBackgroundPage) and global_canvas.is_fading()
+        )
+        for scroll in getattr(self, "pages", {}).values():
+            widget = scroll.widget()
+            if isinstance(widget, ProfileBackgroundPage):
+                widget.set_shared_background(shared)
+                widget.set_theme(self._theme)
+                widget.set_background(effective)
+
+    def _select_editor_profile(self, identity):
+        if not self.profile_editor.can_leave():
+            self._refresh_saved_profiles()
+            return
+        self.profile_delete_confirmation.hide()
+        self.profile_creation.hide()
+        self._saved_profile_selected = identity
+        is_applied = identity is not None and identity == self._saved_profile_active
+        self.profile_editor.load(self._saved_profiles.get(identity), self.keyboard.keys, applied=is_applied)
+        self._refresh_saved_profiles()
+
+    def _editor_profile_saved(self, profile):
+        self._layout_auto_attempt = None
+        self._saved_profile_selected = profile["id"]
+        # Local edits no longer describe the state last applied to hardware.
+        previous = self._saved_profiles.get(profile["id"], {})
+        if self._saved_profile_active == profile["id"] and previous.get("snapshot") != profile["snapshot"]:
+            self._saved_profile_active = None
+        self._sync_profile_background(profile.get("background"))
+        self._refresh_saved_profiles()
+
+    def _duplicate_saved_profile(self):
+        from .saved_profiles import save_profile
+        if not self.profile_editor.can_leave():
+            return
+        profile = self._selected_saved_profile()
+        if not profile:
+            self.saved_profile_status.setText("Selecione um perfil para duplicar.")
+            return
+        try:
+            duplicate = save_profile(profile["name"] + " — cópia", profile["snapshot"], background=profile.get("background"), layout_binding=profile.get("layout_binding"), defaults=profile.get("defaults"))
+            self._refresh_saved_profiles()
+            self._select_editor_profile(duplicate["id"])
+        except OSError as exc:
+            self.saved_profile_status.setText(str(exc))
+
+    def _create_saved_profile(self):
+        if not self.profile_editor.can_leave():
+            return
+        if not self._connected:
+            self._prompt_connect_modal(
+                "Conecte o teclado M68 HE via USB para capturar as configurações atuais em um novo perfil.",
+                show_offline_profiles=True,
+            )
+            return
+        self.show_page("profiles")
+        self.profile_delete_confirmation.hide()
+        self.profile_creation.show()
+        self.profile_new_name.setFocus()
+        self.saved_profile_status.setText("Dê um nome ao perfil. Conecte o teclado para capturar os mapeamentos atuais.")
+
+    def _capture_new_profile(self):
+        name = self.profile_new_name.text().strip()
+        if not name:
+            self.saved_profile_status.setText("Informe um nome para o perfil.")
+            return
+        from .layout_detection import detect_active_layout
+        self._run_saved_profile("capture", {"name": name, "id": None, "layout_binding": detect_active_layout()})
+        if self._saved_profile_pending is not None:
+            self.profile_creation.hide()
+            self.profile_new_name.clear()
+
+    def _update_saved_profile(self):
+        if not self.profile_editor.can_leave():
+            return
+        profile = self._selected_saved_profile()
+        if profile:
+            self._run_saved_profile("capture", profile)
+        else:
+            self.saved_profile_status.setText("Selecione e aplique um perfil antes de atualizar.")
+
+    def _delete_saved_profile(self):
+        profile = self._selected_saved_profile()
+        if not profile:
+            self.saved_profile_status.setText("Selecione um perfil para excluir.")
+            return
+        self._profile_delete_id = profile["id"]
+        self.profile_delete_label.setText(f'Excluir o perfil “{profile["name"]}” deste computador?')
+        self.profile_delete_confirmation.show()
+
+    def _confirm_delete_profile(self):
+        from .saved_profiles import profile_directory
+        profile = self._saved_profiles.get(getattr(self, "_profile_delete_id", None))
+        if not profile:
+            self.profile_delete_confirmation.hide()
+            return
+        try:
+            (profile_directory() / (profile["id"] + ".json")).unlink()
+            if self._saved_profile_active == profile["id"]:
+                self._saved_profile_active = None
+            self._saved_profile_selected = None
+            self.profile_editor.load(None, self.keyboard.keys)
+            self.profile_delete_confirmation.hide()
+            self._refresh_saved_profiles()
+        except OSError as exc:
+            self.saved_profile_status.setText(str(exc))
+
+    def _apply_saved_profile(self, identity):
+        profile = self._saved_profiles.get(identity)
+        if profile:
+            if not self.profile_editor.can_leave():
+                self._refresh_saved_profiles()
+                return
+            profile = self._saved_profiles.get(identity, profile)
+            self._run_saved_profile("apply", profile)
+
+    def _run_saved_profile(self, operation, profile):
+        if not self._connected:
+            self._refresh_saved_profiles()
+            self.saved_profile_status.setText("Conecte o teclado para continuar.")
+            self._prompt_connect_modal(
+                "Conecte o teclado M68 HE via USB para ler ou gravar perfis no hardware."
+            )
+            return
+        if self._saved_profile_pending is not None or self._profile_busy:
+            self._refresh_saved_profiles()
+            self.saved_profile_status.setText("Aguarde as operações em andamento.")
+            return
+        if any(draft != self._keymap_baselines.get(key, {}) for key, draft in self._keymap_drafts.items()):
+            self._refresh_saved_profiles()
+            self.saved_profile_status.setText("Há mapeamentos pendentes. Aplique-os ao teclado ou descarte os rascunhos antes de salvar ou aplicar um perfil.")
+            return
+        if getattr(self, "_mural_streaming", False):
+            self._refresh_saved_profiles()
+            self.saved_profile_status.setText("Pare o Mural antes de gerenciar os perfis.")
+            return
+        self._saved_profile_pending = profile
+        self._req_clear_spotlight.emit()
+        self._workbench_shell.setEnabled(False)
+        self.titlebar.setEnabled(False)
+        if self._profile_loading is None:
+            from .profile_loading import ProfileLoadingOverlay
+            self._profile_loading = ProfileLoadingOverlay(self._window_shell)
+        self._profile_loading.set_theme(self._theme)
+        self._profile_loading.spinner.set_reduced_motion(self.welcome_fluid.is_reduced_motion() or self._profile_background_config.get('reduced_motion', False))
+        self._profile_loading.begin(operation, profile["name"])
+        self.saved_profile_status.setText("Lendo teclado…" if operation == "capture" else "Aplicando perfil e verificando gravações…")
+        self.statusBar().showMessage(self.saved_profile_status.text())
+        self._req_saved_profile.emit(operation, profile.get("snapshot"), [key["id"] for key, _ in self.keyboard.keys])
+
+    def _saved_profile_progress(self, message, current, total):
+        if self._saved_profile_pending is not None and self._profile_loading:
+            self._profile_loading.set_progress(message, current, total)
+
+    def _saved_profile_finished(self, operation, snapshot, error):
+        from .saved_profiles import save_profile
+        profile = self._saved_profile_pending
+        self._saved_profile_pending = None
+        self._workbench_shell.setEnabled(True)
+        self.titlebar.setEnabled(True)
+        if profile is None:
+            return
+        if not error:
+            try:
+                if operation == "capture":
+                    profile = save_profile(profile["name"], snapshot, profile["id"], layout_binding=profile.get("layout_binding"))
+                self._saved_profile_active = profile["id"]
+                self._saved_profile_selected = profile["id"]
+                self.profile_editor.load(profile, self.keyboard.keys, applied=True)
+            except OSError as exc:
+                error = str(exc)
+        self._refresh_saved_profiles()
+        if self._profile_loading:
+            self._profile_loading.finish(error)
+        message = error or f'Perfil "{profile["name"]}" ' + ("salvo." if operation == "capture" else "aplicado e confirmado no teclado.")
+        self.saved_profile_status.setText(message)
+        self.statusBar().showMessage(message, 10000)
+        if hasattr(self, '_tray'):
+            self._tray.setToolTip('M68 HE Control · ' + ('Falha ao aplicar perfil' if error else profile['name']))
+            if not self.isVisible():
+                self._tray.showMessage('M68 HE Control', message)
+        if error:
+            self.saved_profile_status.setText(message)
+            self._set_status_message(message)
+        elif operation == "apply":
+            self._keymap_epoch += 1
+            self._keymap_baselines.clear()
+            self._keymap_drafts.clear()
+            self._load_current_keymap_layer()
+            self.read_all_keys()
+
     def _profile_display_label(self, profile_id: int | None) -> str:
         if profile_id is None:
             return "Configuração a bordo 1"
@@ -7318,6 +8190,12 @@ class MainWindow(QMainWindow):
         return f"Configuração a bordo {profile_id + 1}"
 
     def _open_profile_quick_menu(self, anchor: QPushButton) -> None:
+        if not self._connected:
+            self._prompt_connect_modal(
+                "Conecte o teclado M68 HE via USB para consultar ou alternar os perfis a bordo (Fn+X / Fn+C / Fn+V).",
+                show_offline_profiles=True,
+            )
+            return
         menu = QMenu(self)
         for pid, title, shortcut, _desc in ONBOARD_PROFILES:
             mark = "● " if self._active_profile == pid else "   "
@@ -7374,6 +8252,8 @@ class MainWindow(QMainWindow):
         self._profile_busy = False
         self._rgb_busy = False
         self._active_profile = profile_id
+        self._saved_profile_active = None
+        self._refresh_saved_profiles()
         # Clear cached keymaps/baselines from the previous profile so fresh values load cleanly
         self._keymap_baselines.clear()
         self._keymap_drafts.clear()
@@ -7424,9 +8304,12 @@ class MainWindow(QMainWindow):
 
     def _sync_profile_ui(self) -> None:
         lbl = self._profile_display_label(self._active_profile)
-        self.ios_profile_button.setText(f"{lbl}  ↕")
+        self.ios_profile_lbl.setText(lbl)
         self.shadcn_profile_lbl.setText(lbl)
-        self.profile_button.setText(f"{lbl}  ›")
+        self.obsidian_profile_lbl.setText(lbl)
+        self.ios_profile_button.setToolTip(f"{lbl} · clique para alternar slot a bordo")
+        self.shadcn_profile_button.setToolTip(f"{lbl} · clique para alternar slot a bordo")
+        self.profile_button.setToolTip(f"{lbl} · clique para alternar slot a bordo")
         if hasattr(self, "ios_breadcrumb"):
             self.ios_breadcrumb.setText(f"M68 HE   /   {lbl}")
         if hasattr(self, "profile_status_banner") and not self._connected:
@@ -7798,7 +8681,12 @@ class MainWindow(QMainWindow):
             self._load_current_keymap_layer()
 
     def _load_current_keymap_layer(self) -> None:
-        if not self._connected or self._keymap_busy:
+        if not self._connected:
+            self._prompt_connect_modal(
+                "Conecte o teclado M68 HE via USB para ler os mapeamentos reais da camada selecionada."
+            )
+            return
+        if self._keymap_busy:
             return
         key = self._current_layer_key()
         diffs = self._current_layer_diffs()
@@ -7984,7 +8872,12 @@ class MainWindow(QMainWindow):
         self._sync_basic_layer_ui()
 
     def _apply_basic_layer_changes(self) -> None:
-        if not self._connected or self._keymap_busy:
+        if not self._connected:
+            self._prompt_connect_modal(
+                "Conecte o teclado M68 HE via USB para gravar as alterações da camada no dispositivo."
+            )
+            return
+        if self._keymap_busy:
             return
         diffs = self._current_layer_diffs()
         if not diffs:
@@ -8001,7 +8894,12 @@ class MainWindow(QMainWindow):
         self._req_write_keymap.emit(self._keymap_epoch, self._keymap_layer, self._keymap_system, to_write)
 
     def _reset_current_keymap_layer(self) -> None:
-        if not self._connected or self._keymap_busy:
+        if not self._connected:
+            self._prompt_connect_modal(
+                "Conecte o teclado M68 HE via USB para redefinir a camada selecionada no hardware."
+            )
+            return
+        if self._keymap_busy:
             return
         layer_lbl = layer_ui_label(self._keymap_layer)
         sys_lbl = system_ui_label(self._keymap_system)
@@ -8454,7 +9352,9 @@ class MainWindow(QMainWindow):
             self._stop_mural_streaming()
             return
         if not self._connected:
-            QMessageBox.information(self, "Mural", "Conecte o M68 HE para iniciar o streaming de LEDs em tempo real.")
+            self._prompt_connect_modal(
+                "Conecte o teclado M68 HE via USB para iniciar o streaming de LEDs do Mural em tempo real."
+            )
             return
         self._mural_gen += 1
         self._mural_stats = MuralStats(strategy=self._mural_strategy)
@@ -8536,19 +9436,68 @@ class MainWindow(QMainWindow):
     def _toggle_fluid_reduced_motion(self) -> None:
         nxt = not self.welcome_fluid.is_reduced_motion()
         self.welcome_fluid.set_reduced_motion(nxt)
+        self.profile_editor.set_reduced_motion(nxt)
+        for conn_btn in (self.device_button, self.ios_device_button, self.shadcn_device_button):
+            conn_btn.set_reduced_motion(nxt)
+        self._sync_profile_background(self._profile_background_config)
 
     def _toggle_fluid_enabled(self) -> None:
         nxt = not self.welcome_fluid.is_fluid_enabled()
         self.welcome_fluid.set_enabled(nxt)
 
+    def _open_from_tray(self):
+        self.showNormal()
+        self.raise_()
+        self.activateWindow()
+
+    def _tray_activated(self, reason):
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            self._tray_menu.popup(QCursor.pos())
+        elif reason == QSystemTrayIcon.ActivationReason.DoubleClick:
+            self._open_from_tray()
+
+    def _quit_from_tray(self):
+        self._quitting = True
+        if self.close():
+            QApplication.instance().quit()
+        else:
+            self._quitting = False
+            self._open_from_tray()
+
+    def _activate_profile_shortcut(self, identity):
+        if self._saved_profile_pending is not None or self._profile_busy:
+            return
+        if not self._connected:
+            self._tray.showMessage('M68 HE Control', 'Conecte o teclado para ativar o perfil.')
+            return
+        if not self.profile_editor.can_leave():
+            self._tray.showMessage('M68 HE Control', 'Salve ou descarte as alterações do perfil antes de usar o atalho.')
+            return
+        self._apply_saved_profile(identity)
+
     def closeEvent(self, event) -> None:
+        if not getattr(self, '_quitting', False) and hasattr(self, '_tray') and QSystemTrayIcon.isSystemTrayAvailable():
+            self.hide()
+            event.ignore()
+            return
+        if self._saved_profile_pending is not None:
+            event.ignore()
+            return
+        if hasattr(self, "profile_editor") and not self.profile_editor.can_leave():
+            self.show_page("profiles")
+            event.ignore()
+            return
         if self._input_filter_installed:
             self._set_input_filters(False)
         self.keyboard.release_all_physical_keys()
         self._startup_pending = False
         if self._preparation is not None:
             self._preparation.cancel()
+        if hasattr(self, '_global_shortcuts'):
+            self._global_shortcuts.close()
+            self._tray.hide()
         self.scan_timer.stop()
+        self._input_layout_timer.stop()
         self._web_pointer_timer.stop()
         self._mural_timer.stop()
         self._mural_source.close_video()
@@ -8590,7 +9539,7 @@ def main(argv: list[str] | None = None) -> None:
     # Only reveal the application after its first frames are ready.
     from PySide6.QtCore import QPropertyAnimation, QEasingCurve
     reveal = QPropertyAnimation(splash, b"windowOpacity", splash)
-    reveal.setDuration(650)
+    reveal.setDuration(motion_duration(650))
     reveal.setStartValue(1.0)
     reveal.setEndValue(0.0)
     reveal.setEasingCurve(QEasingCurve.Type.InOutCubic)

@@ -446,6 +446,105 @@ class CustomRgbGuiRobustnessTests(unittest.TestCase):
             win.deleteLater()
             app.processEvents()
 
+    def test_custom_rgb_brush_and_eraser_drag_paints_continuously(self) -> None:
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PySide6.QtCore import Qt
+        from PySide6.QtWidgets import QApplication
+        from m68he.protocol import CustomRgbWriteResult
+        from m68he.qt_gui import KeyboardViewMode, MainWindow
+
+        app = QApplication.instance() or QApplication([])
+        win = MainWindow(initial_theme_id="shadcn_dark")
+        try:
+            win._req_write_custom_rgb.disconnect()
+            sent_batches: list[tuple[int, dict[int, tuple[int, int, int]]]] = []
+            win._req_write_custom_rgb.connect(lambda ep, batch: sent_batches.append((ep, dict(batch))))
+
+            win.resize(1340, 840)
+            win.show_page("rgb", animate=False)
+            win._connected = True
+            win._rgb_has_hardware_read = True
+            win._rgb_effect_id = CUSTOM_RGB_EFFECT_ID
+            win._rgb_epoch = 30
+            win.keyboard.set_mode(KeyboardViewMode.RGB_CUSTOM)
+            win._on_custom_rgb_loaded(30, {kid: (0, 0, 0) for kid in win.keyboard.key_by_id})
+            app.processEvents()
+
+            # Drag with brush across Q(29) -> W(30) -> E(31) -> R(32)
+            row_ids = [29, 30, 31, 32]
+            win._set_custom_tool("brush")
+            win._rgb_color.setRgb(34, 197, 94)
+            pts = [win.keyboard.key_by_id[kid].geometry().center() for kid in row_ids]
+
+            win.keyboard._on_canvas_mouse_press(pts[0], Qt.KeyboardModifier.NoModifier, row_ids[0])
+            # Drag must survive _sync_rgb_ui_state() called on the first key press
+            self.assertIsNotNone(win.keyboard._drag_origin)
+            for pt in pts[1:]:
+                win.keyboard._on_canvas_mouse_move(pt)
+            for kid in row_ids:
+                self.assertEqual(win._custom_key_colors[kid], (34, 197, 94))
+                self.assertEqual(win._custom_dirty_keys[kid], (34, 197, 94))
+
+            # Release flushes all dragged keys to hardware immediately
+            win.keyboard._on_canvas_mouse_release(pts[-1], Qt.KeyboardModifier.NoModifier)
+            self.assertEqual(len(sent_batches), 1)
+            ep1, batch1 = sent_batches[0]
+            self.assertEqual(set(batch1.keys()), set(row_ids))
+
+            # Paint one more key T(33) while batch1 is still in flight -> auto-flushes when batch1 returns
+            t_pt = win.keyboard.key_by_id[33].geometry().center()
+            win.keyboard._on_canvas_mouse_press(t_pt, Qt.KeyboardModifier.NoModifier, 33)
+            win.keyboard._on_canvas_mouse_release(t_pt, Qt.KeyboardModifier.NoModifier)
+            self.assertEqual(len(sent_batches), 1)  # still busy
+            win._on_custom_rgb_saved(
+                ep1,
+                CustomRgbWriteResult(
+                    requested=batch1,
+                    echoed=batch1,
+                    readback=batch1,
+                    mismatches={},
+                    matched=True,
+                    frames_sent=1,
+                ),
+            )
+            self.assertEqual(len(sent_batches), 2)
+            ep2, batch2 = sent_batches[1]
+            self.assertEqual(batch2, {33: (34, 197, 94)})
+            win._on_custom_rgb_saved(
+                ep2,
+                CustomRgbWriteResult(
+                    requested=batch2,
+                    echoed=batch2,
+                    readback=batch2,
+                    mismatches={},
+                    matched=True,
+                    frames_sent=1,
+                ),
+            )
+            self.assertEqual(win._custom_dirty_keys, {})
+
+            # Now drag with eraser across Q..R -> erases every key along the drag to (0, 0, 0)
+            win._set_custom_tool("eraser")
+            win.keyboard._on_canvas_mouse_press(pts[0], Qt.KeyboardModifier.NoModifier, row_ids[0])
+            self.assertIsNotNone(win.keyboard._drag_origin)
+            for pt in pts[1:]:
+                win.keyboard._on_canvas_mouse_move(pt)
+            for kid in row_ids:
+                self.assertEqual(win._custom_key_colors[kid], (0, 0, 0))
+            win.keyboard._on_canvas_mouse_release(pts[-1], Qt.KeyboardModifier.NoModifier)
+            self.assertEqual(len(sent_batches), 3)
+            self.assertEqual(sent_batches[2][1], {kid: (0, 0, 0) for kid in row_ids})
+        finally:
+            app.removeEventFilter(win)
+            win.scan_timer.stop()
+            win._mural_timer.stop()
+            win.close()
+            if win._hid_thread.isRunning():
+                win._hid_thread.quit()
+                win._hid_thread.wait(2000)
+            win.deleteLater()
+            app.processEvents()
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -202,3 +202,57 @@ confiável. Recursos remotos exigem acesso à internet; compatibilidade depende 
 WebGL, da GPU, da disponibilidade dos serviços e das permissões da cena. A carga
 HTML concluída não garante que scripts e imagens externos tenham sido carregados.
 O código React/JSX precisa ser compilado para JavaScript de navegador antes do uso.
+
+### Perfis mapeados locais
+
+O seletor **Selecionar perfil mapeado…** no drawer aplica um perfil salvo ao slot a bordo atualmente ativo. Em **Gerenciamento de configurações → Perfis mapeados**, use **Criar do teclado** para nomear e salvar as alturas de ativação de todas as teclas e os mapeamentos das camadas Padrão, Fn e Fn1 para Windows e Mac. A altura é global por tecla, conforme o protocolo do teclado.
+
+Em **Gerenciamento de configurações → Perfis mapeados**, selecione um perfil para editar o nome, a altura de cada tecla e os mapeamentos por banco e camada. **Windows / Linux** compartilha o banco Windows do firmware; **Mac** tem seu próprio banco. Use **Salvar perfil** para guardar a edição local ou **Salvar e aplicar** para gravar no teclado. A página também oferece duplicação e exclusão com confirmação dentro da tela. Os dropdowns, a busca, os campos e os controles de altura são próprios do aplicativo e acompanham os quatro temas. Rascunhos precisam ser salvos ou descartados antes de trocar de perfil.
+
+Os perfis ficam em `~/.config/m68he-control/profiles/` (ou `$XDG_CONFIG_HOME/m68he-control/profiles/`). A aplicação valida o layout, salva o estado anterior em `profile-restore-backup.json` e confirma as gravações por leitura. Se houver falha, tenta restaurar esse backup e informa se a restauração ficou incompleta. Perfis locais não incluem RGB, macros ou Rapid Trigger.
+
+No editor, **Teclado visual** reutiliza o mesmo componente e a geometria ISO/ANSI do restante do aplicativo. Selecione a tecla física e clique no botão branco com ícone de teclado para escolher sua função no teclado completo; a função atual fica destacada em branco. A busca aceita símbolos como `|`. No Linux/X11, as legendas são lidas do layout ativo do sistema ao abrir o perfil/seletor, incluindo o resultado com Shift. Quando essa leitura não estiver disponível, o seletor conserva as legendas de referência do aplicativo.
+
+**Aplicar às 3 camadas** é opcional e altera apenas as três camadas do banco selecionado. **Salvar e aplicar** grava o perfil no teclado, de modo que as atribuições passam a funcionar também fora do M68 Control. O layout ativo do sistema operacional ainda determina os caracteres produzidos; trocar esse layout pode mudar os símbolos de uma mesma tecla.
+
+### Fundos visuais por perfil
+
+No editor, **Fundo do perfil** oferece **Sem fundo**, **Coding / Matrix** e **Foco / Gradiente suave**. A escolha tem prévia imediata em toda a interface do M68 Control, incluindo drawer, cabeçalhos e páginas e é guardada pelo botão **Salvar perfil**. Ao selecionar novamente o perfil, sua aparência é restaurada. Duplicar um perfil ou atualizar suas configurações a partir do teclado preserva o fundo.
+
+Matrix usa caracteres verdes em queda lenta, com baixa opacidade e renderização local Qt a até 60 FPS, sem rede ou WebEngine. **Movimento reduzido** mantém a composição estática; a preferência geral de movimento reduzido também é respeitada. Uma única animação compartilhada mantém a continuidade ao navegar e redimensionar a janela, sem reiniciar as colunas. A animação pausa na tela inicial e quando a janela é minimizada. As cores se adaptam aos quatro temas. O fundo é uma preferência local do aplicativo e não altera o RGB nem os mapeamentos do teclado.
+
+Ao capturar ou ativar um perfil, um loading centralizado sobre o fundo desfocado bloqueia novas alterações. O loading permanece durante as leituras, o backup e as gravações com verificação. Se ocorrer falha, o loading fecha e o resultado, incluindo a tentativa de restauração do backup, aparece na área de status do aplicativo.
+
+### Perfis por idioma de entrada
+
+**Layout de entrada** associa um perfil a Português (Brasil/ABNT2), Português (Portugal), Inglês (EUA), Inglês internacional ou Inglês (Reino Unido). O layout atual detectado também é oferecido quando for uma variante adicional. É possível ter dois perfis chamados **Coding**: o seletor mostra o idioma ao lado do nome. O idioma de entrada é independente da geometria física ISO/ANSI e dos bancos Windows/Linux e Mac do teclado.
+
+O drawer e o editor mostram o layout ativo do sistema. A prévia dos símbolos segue o layout associado ao perfil, sem mudar o idioma do sistema operacional. Quando houver diferença, o editor informa. Para trocar o idioma de entrada, use o seletor de idiomas do próprio sistema.
+
+A opção **Ativar ao detectar este layout** é desligada por padrão. Quando habilitada e salva, o aplicativo monitora a troca de layout e aplica o único perfil automático correspondente ao teclado conectado, com loading, backup e verificação. A troca aguarda operações em andamento e rascunhos não salvos; perfis automáticos duplicados para o mesmo layout exigem seleção manual. Uma falha não causa tentativas repetidas a cada segundo. É necessário manter o aplicativo em execução.
+
+A detecção nesta instalação Linux/X11 usa o grupo XKB realmente ativo e preserva as variantes. Em Wayland, onde o XWayland pode informar um layout incorreto, a detecção automática fica indisponível e os perfis continuam selecionáveis manualmente.
+
+### Referência inicial, restauração e marcações
+
+As configurações do perfil entram com fade-in e deslocamento vertical curto. O efeito respeita movimento reduzido e é desativado ao terminar, sem manter uma composição gráfica permanente sobre o formulário.
+
+Cada perfil preserva uma referência inicial imutável de alturas e mapeamentos em todos os bancos e camadas. **Restaurar padrões** oferece confirmação dentro da tela e restaura essa referência no rascunho; **Salvar e aplicar** continua sendo necessário para gravar no teclado. Nome, fundo e idioma de entrada são preservados. Atualizar ou salvar o perfil não substitui sua referência; duplicar copia também os padrões.
+
+No teclado do editor, **verde claro** identifica teclas com altura ou mapeamento diferente da referência para a camada atual, inclusive alterações já salvas. No seletor de funções, **amarelo claro** identifica a função inicial daquela tecla, que pode ser restaurada por clique ou pelo botão **Restaurar função padrão**. Branco continua identificando a função atual; quando atual e padrão coincidem, a tecla fica amarela com um pequeno indicador branco.
+
+A referência é a configuração inicial do perfil, não um mapa de fábrica inferido. Perfis antigos sem referência usam a configuração anteriormente salva como ponto inicial, explicitado na legenda do editor. Não há reset de fábrica automático nem gravações HID para descobrir os padrões.
+
+### Loading de aplicação do perfil
+
+A ativação usa uma adaptação Qt do [loader de PhilibertGentien](https://uiverse.io/PhilibertGentien/smart-pug-99), com traço animado e pequenos deslocamentos em ciclo de quatro segundos. O degradê utiliza os verdes da paleta do aplicativo. Não há card, barra ou texto visível; o loading e o fundo desfocado entram e saem juntos por fade. A animação pausa quando oculta ou minimizada e respeita movimento reduzido. A atribuição MIT está em `src/m68he/assets/uiverse-path-loader.LICENSE.txt`.
+
+### Abas da tecla no editor de perfil
+
+A antiga linha de controles foi substituída pelas abas **Ativação** e **Função**. Ativação reutiliza o mesmo `SwitchDepthWidget` da tela de parâmetros, com visualização do switch, controle numérico próprio e slider de 0,10 a 3,40 mm sincronizados. Função usa o ícone de teclado no título da aba e o botão branco para abrir o teclado de atribuições, mantendo a busca e a função padrão em amarelo. As alterações continuam locais até **Salvar e aplicar**.
+
+### Atalhos globais e bandeja
+
+No editor de perfil, clique em **Atalho global**, pressione uma combinação como **Ctrl+Alt+1** e salve o perfil. **Limpar atalho** remove a combinação após salvar. Os atalhos funcionam em outras aplicações e com a janela oculta na sessão Linux X11; combinações repetidas entre perfis são rejeitadas e conflitos com outros aplicativos são reportados no status. O teclado precisa estar conectado. Operações em andamento e rascunhos pendentes continuam protegidos.
+
+Fechar a janela mantém o aplicativo e o monitoramento em segundo plano quando há uma bandeja disponível. Clique esquerdo no ícone abre **Open M68HE** e **Quit**. **Open M68HE** restaura a janela; **Quit** encerra a comunicação com o teclado e libera os atalhos. O tooltip mostra o último perfil aplicado e notificações informam o resultado enquanto a janela está oculta. Sem bandeja disponível, o fechamento mantém o comportamento de encerrar. Sessões Wayland ainda não têm suporte a atalhos globais nesta implementação.
